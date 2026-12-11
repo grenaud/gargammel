@@ -1,11 +1,23 @@
 gargammel release notes
 =====================================================================================
 
+Unreleased
+-------------------------------------------------------------------------------------
+
+### gargammel.pl: bacterial contaminant files
+* A FASTA file in `bact/` that is not in `bact/list` receives no fragments. gargammel.pl now prints a warning naming it, instead of ignoring it silently.
+* Two debugging `print` lines that wrote every list/file comparison to standard output were removed.
+
 1.2.1
 -------------------------------------------------------------------------------------
 
 A bug-fix release for fragSim, plus empirical damage and fragment length profiles.
 The damage model, deamSim, art_illumina and the gargammel.pl wrapper are unchanged.
+
+### Note on 1.2.0: bacterial abundances in bact/list went to the wrong genomes before it
+The fragments drawn for each line of `bact/list` were credited to the FASTA at the same *position* in directory-read order, not to the file named on that line. Whenever the order of `list` differed from the order in which the filesystem returns the files (which is neither alphabetical nor the same across filesystems), the per-genome abundances were permuted. A FASTA in `bact/` that was not in `list` could also receive another genome's share. The total number of fragments was unaffected, and the log printed the weights in list order, so nothing in the output showed the problem. In a toy run with weights 0.70/0.20/0.07/0.03, the 0.70 genome received 3% of the fragments and the 0.03 genome 70%.
+
+1.2.0 maps each line of `list` to its own file. A FASTA in `bact/` that is not in `list` still receives no fragments; the per-file counts are printed at the end of the run,. The bug is in gargammel 1.1.4 and earlier and was fixed in 1.2.0 (commit 06e1b56, 2026-08-04). Any bacterial simulation made with a `list` file by those versions may have permuted abundances; read totals, fragment lengths and damage are not affected.
 
 ### fragSim: gzipped FASTA input works again
 Given a `.gz` reference, fragSim 1.2.0 aborted with `*** buffer overflow detected ***` while creating its temporary uncompressed copy. Fixed:

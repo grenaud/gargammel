@@ -1226,6 +1226,38 @@ test_gargammel() {
 	fail "--mock writes no reads" "it produced output anyway"
     fi
 
+    # --- bact/list: each fasta gets the share of ITS line -----------------
+    # The shares used to go to the file at the same position in readdir()
+    # order, so a list in another order than the directory permuted them.
+    # The list is deliberately not in name order, and g6.fa is not listed.
+    local BIN="$W/bactorder"
+    mkdir -p "$BIN/endo" "$BIN/cont" "$BIN/bact"
+    cp "$IN/endo/endo.1.fa"* "$BIN/endo/"
+    cp "$IN/cont/cont.1.fa"* "$BIN/cont/"
+    local g
+    for g in 1 2 3 4 5 6; do
+	make_fasta "$BIN/bact/g$g.fa" "g$g" 20000 $((100+g))
+    done
+    printf 'g3.fa\t0.60\ng1.fa\t0.25\ng5.fa\t0.10\ng2.fa\t0.04\ng4.fa\t0.01\n' > "$BIN/bact/list"
+    run garg-bact perl "$prog" --mock --comp 1,0,0 -n 20000 -l 35 \
+	-damage 0.03,0.4,0.01,0.3 -o "$W/bactout" "$BIN"
+    ok "--mock runs with a bact/list that is not in directory order" "$RC" "$(lasterr garg-bact)"
+    # the -n of the fragSim command that reads each file
+    bactn() { cat "$W/garg-bact.out" "$W/garg-bact.err" \
+	      | grep 'fragSim' | grep -F "bact/$1" | head -1 \
+	      | sed -n 's/.* -n \([0-9][0-9]*\) .*/\1/p'; }
+    eq "the 0.60 genome (g3.fa) receives about 60% of the fragments" 1 \
+       "$(bactn g3.fa | awk '{print ($1>=11000 && $1<=13000)?1:0}')"
+    eq "the 0.25 genome (g1.fa) receives about 25% of the fragments" 1 \
+       "$(bactn g1.fa | awk '{print ($1>=4300 && $1<=5700)?1:0}')"
+    eq "the 0.01 genome (g4.fa) receives about 1% of the fragments" 1 \
+       "$(bactn g4.fa | awk '{print ($1>=100 && $1<=300)?1:0}')"
+    if grep -q 'WARNING.*g6.fa' "$W/garg-bact.err"; then
+	pass "a fasta in bact/ that is not in the list is reported"
+    else
+	fail "a fasta in bact/ that is not in the list is reported"
+    fi
+
     run garg-full perl "$prog" --comp 0,0.1,0.9 -n 500 -l 40 \
 	-damage 0.03,0.4,0.01,0.3 -rl 60 -o "$W/sim" "$IN"
     ok "a full paired end simulation runs" "$RC" "$(lasterr garg-full)"

@@ -964,16 +964,19 @@ foreach my $fafile (@arrayofFilesbact){
   }
   close(FILE);
 
+  my $foundInList=0;
   for(my $i=0;$i<=$#arrayofFilesbactLFromList;$i++){
-    print $bactdir.$arrayofFilesbactLFromList[$i]."\n";
-    print $fafile."\n";
     if($bactdir.$arrayofFilesbactLFromList[$i] eq $fafile){
       if($arrayofFilesbactLFromListB[$i] == 1){
 	die "Fasta  ".$fafile." was found twice in the list";
       }
       $arrayofFilesbactLFromListB[$i]   = 1;
       $arrayofFilesbactLFromListIdx[$i] = $indexOfFafile;
+      $foundInList=1;
     }
+  }
+  if($compB>0 && !$foundInList){
+    print STDERR "WARNING: bacterial file ".$fafile." is not in ".$bactdir."list, it will receive no fragments\n";
   }
 
 
