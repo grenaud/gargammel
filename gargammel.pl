@@ -251,15 +251,16 @@ my $adptsim = $pathdir."/src/adptSim";
 my $deamsim = $pathdir."/src/deamSim";
 my $fragsim = $pathdir."/src/fragSim";
 my $artprog = $pathdir."/art_src_MountRainier/art_illumina";
+my $seqsimprog = $pathdir."/src/seqSim";
+
+#The last stage, adapters + sequencing errors, is either adptSim followed by
+#ART's art_illumina, or seqSim, which does both.  Which one is set by --sim
+#below; their executables are checked once that is known.
+my $sim;
 
 
-
-
-
-fileExists($adptsim);
 fileExists($deamsim);
 fileExists($fragsim);
-fileExists($artprog);
 
 my $fraglength=35;
 my $numberOfFragments=1000;
@@ -416,6 +417,13 @@ sub usage
 	                                \tThose rates were not applied before gargammel 1.1.5, so use
 	                                \tthis for output comparable with an earlier version.
 
+	--sim   [seqsim|art]            \tWhat adds the adapters and simulates the sequencing:
+	                                \t  art    adptSim, then ART's art_illumina (the default whenever
+	                                \t         art_illumina is built)
+	                                \t  seqsim src/seqSim, a native re-implementation of both that needs
+	                                \t         no ART; given the same --seed it writes the same reads
+	                                \t         as art (the default if art_illumina is not built)
+
 	--seed  [int]                   \tSeed the random number generators so that a run is exactly reproducible.
 	                                \tEach sub-program (fragSim, deamSim, adptSim, art) receives its own
 	                                \tseed derived from this one. (Default: seeded from the clock)
@@ -493,10 +501,29 @@ my $methyl;
 my $dirWithChr = $ARGV[$#ARGV];
 
 usage() if ( @ARGV < 1 or
-	     ! GetOptions('help|?' => \$help, 'mock' => \$mock, 'methyl' => \$methyl, 'uniq' => \$uniq, 'se' => \$se, 'ss=s' => \$ss, 'distmis=i' => \$distmis, 'misince=s' => \$misince,'misincb=s' => \$misincb,'misincc=s' => \$misincc, 'comp=s' => \$comp,'mapdamage=s{2}' => \@mapdamage, 'mapdamagee=s{2}' => \@mapdamagee, 'mapdamageb=s{2}' => \@mapdamageb, 'mapdamagec=s{2}' => \@mapdamagec,'matfile=s' => \$matfile, 'damage=s' => \$briggs, 'damagelegacy' => \$damagelegacy,'matfilee=s' => \$matfilee,'matfilenonmeth=s' => \$matfilenonmeth, ,'matfilemeth=s' => \$matfilemeth, 'damagee=s' => \$briggse,'matfileb=s' => \$matfileb, 'damageb=s' => \$briggsb,'matfilec=s' => \$matfilec, 'damagec=s' => \$briggsc,'o=s' => \$outputprefix, 'n=i' => \$numberOfFragments,'l=i' => \$fraglength, 's=s' => \$filefragsize, 'f=s' => \$filefragfreqsize, 'loc=s' => \$loc, 'fa=s' => \$fa, 'sa=s' => \$sa, 'rl=s' => \$rl, 'scale=s' => \$scale, 'c=f' => \$coverage, 'minsize=i' => \$minsize,'maxsize=i' => \$maxsize,'qs=i' => \$qs,'qs2=i' => \$qs2, 'seed=i' => \$seed, 'noindel' => \$noindel)
+	     ! GetOptions('help|?' => \$help, 'mock' => \$mock, 'methyl' => \$methyl, 'uniq' => \$uniq, 'se' => \$se, 'ss=s' => \$ss, 'distmis=i' => \$distmis, 'misince=s' => \$misince,'misincb=s' => \$misincb,'misincc=s' => \$misincc, 'comp=s' => \$comp,'mapdamage=s{2}' => \@mapdamage, 'mapdamagee=s{2}' => \@mapdamagee, 'mapdamageb=s{2}' => \@mapdamageb, 'mapdamagec=s{2}' => \@mapdamagec,'matfile=s' => \$matfile, 'damage=s' => \$briggs, 'damagelegacy' => \$damagelegacy,'matfilee=s' => \$matfilee,'matfilenonmeth=s' => \$matfilenonmeth, ,'matfilemeth=s' => \$matfilemeth, 'damagee=s' => \$briggse,'matfileb=s' => \$matfileb, 'damageb=s' => \$briggsb,'matfilec=s' => \$matfilec, 'damagec=s' => \$briggsc,'o=s' => \$outputprefix, 'n=i' => \$numberOfFragments,'l=i' => \$fraglength, 's=s' => \$filefragsize, 'f=s' => \$filefragfreqsize, 'loc=s' => \$loc, 'fa=s' => \$fa, 'sa=s' => \$sa, 'rl=s' => \$rl, 'scale=s' => \$scale, 'c=f' => \$coverage, 'minsize=i' => \$minsize,'maxsize=i' => \$maxsize,'qs=i' => \$qs,'qs2=i' => \$qs2, 'seed=i' => \$seed, 'noindel' => \$noindel, 'sim=s' => \$sim)
           or defined $help );
 
 my $damageopt = $damagelegacy ? "-damagelegacy" : "-damage";
+
+#--sim: art (adptSim + art_illumina) stays the default as long as art_illumina
+#is there; seqsim is picked on its own only when it is the one that is built.
+if( !(defined $sim) ){
+  if( (-e $seqsimprog) && !(-e $artprog) ){
+    $sim = "seqsim";
+  }else{
+    $sim = "art";
+  }
+}
+$sim = lc($sim);
+if($sim eq "seqsim"){
+  fileExists($seqsimprog);
+}elsif($sim eq "art"){
+  fileExists($adptsim);
+  fileExists($artprog);
+}else{
+  die "--sim must be seqsim or art, not ".$sim."\n";
+}
 
 if( defined $seed ){
   # gargammel.pl draws random numbers of its own -- to split the requested
@@ -1884,6 +1911,8 @@ if( (defined $matfilenonmeth)
 
 }
 
+if($sim eq "art"){
+
 ########################
 #                      #
 #  Calling adptSim     #
@@ -1939,6 +1968,38 @@ $cmdsq .= " -o ".$outputprefix."_s";
 runcmd($cmdsq);
 
 print STDERR "Amplicons handed to art available here: ".$outputprefix."_a.fa.gz\n";
+
+}else{
+
+########################
+#                      #
+#  Calling seqSim      #
+#                      #
+########################
+
+#seqSim does what adptSim and art_illumina do above, from the damaged
+#fragments directly, so no amplicon file is written.  It takes its two seeds
+#in the order adptSim and art take theirs, so that for the same --seed both
+#--sim choices give the same reads.
+my $cmdss  = "".$seqsimprog.seedArg("--adptseed").seedArg("--seed")." -ss ".$ss." ";
+$cmdss .= " -f ".$adapterF." ";
+$cmdss .= " -s ".$adapterR." ";
+if(!$se){
+  $cmdss .= " -p ";
+}
+$cmdss .= " -l ".$readlength." ";
+$cmdss .= " -c 1 ";
+$cmdss .= " -qs  ".$qs." ";
+$cmdss .= " -qs2 ".$qs2." ";
+if($noindel){
+  $cmdss .= " -ir 0 -dr 0 -ir2 0 -dr2 0 ";
+}
+$cmdss .= " -gzl 4 ";
+$cmdss .= " -o ".$outputprefix."_s";
+$cmdss .= "  ".$outputprefix."_d.fa.gz";
+runcmd($cmdss);
+
+}
 
 if($se){
   print STDERR "Single-end reads available here: ".$outputprefix."_s.fq.gz\n";
