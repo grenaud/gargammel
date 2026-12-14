@@ -172,6 +172,8 @@ seqSim can replace the last two steps (adptSim and ART) with a single program
 that writes the same reads; see the section on seqSim below and
 `gargammel.pl --sim`.
 
+Separately, seqProf builds an ART quality profile from your own aligned reads, see "Building a sequencing-error profile from your own data" below.
+
 Input description:
 -------------------------------------------------------------------------------------
 
