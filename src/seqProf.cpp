@@ -777,6 +777,52 @@ static bool writeProfile(const string & fn, const LenStats * ls, int L, const ve
     return true;
 }
 
+// Expected number of insertions (or deletions) art_illumina places in a read
+// of length L when given the per-base rate p, as gargammel's art_illumina
+// draws them (seqRead.h set_rate()/get_indel()): rate[i]=P(X>=i+1) with
+// X~Binomial(L,p), the table cut once its running sum reaches 0.999999, then
+// read from the top with a fresh uniform draw at each step.  This is more than
+// L*p (by about L*p/2 in relative terms), so the rate to give ART is smaller
+// than the rate observed.
+static double artExpectedIndels(int L, double p){
+    if(p<1e-30 || L<=0) return 0;
+    if(p>=1) return L;
+    vector<double> pmf(L+1);
+    for(int x=0;x<=L;x++)
+        pmf[x]=exp(lgamma(L+1.0)-lgamma(x+1.0)-lgamma(L-x+1.0)+x*log(p)+(L-x)*log1p(-p));
+    vector<double> tail(L+2,0.0); // tail[k]=P(X>=k)
+    for(int k=L;k>=0;k--) tail[k]=tail[k+1]+pmf[k];
+    vector<double> rate;
+    double cdf=0;
+    for(int i=0;i<L;i++){
+        double tp=tail[i+1];
+        rate.push_back(tp);
+        cdf+=tp;
+        if(cdf>=0.999999) break;
+    }
+    double e=0, none=1; // none: probability that no larger count was picked
+    for(int i=(int)rate.size()-1;i>=0;i--){
+        double r=min(1.0,rate[i]);
+        e+=(i+1)*none*r;
+        none*=(1-r);
+    }
+    return e;
+}
+
+// The per-base rate to give art_illumina so that it produces, on average,
+// the observed number of indels per base in reads of length L.
+static double artRateFor(double observed, int L){
+    if(observed<=0) return 0;
+    double target=observed*L;
+    double lo=0, hi=observed;
+    while(artExpectedIndels(L,hi)<target && hi<1) hi=min(1.0,hi*2);
+    for(int it=0;it<100;it++){
+        double mid=0.5*(lo+hi);
+        if(artExpectedIndels(L,mid)<target) lo=mid; else hi=mid;
+    }
+    return 0.5*(lo+hi);
+}
+
 static string fmtRate(double num, double den){
     if(den<=0) return "NA";
     ostringstream o;
@@ -1123,33 +1169,44 @@ int main(int argc, char *argv[]){
             cerr<<endl;
             cerr<<"  insertions: "<<fmtRate(insB,bases)<<" per base ("<<(uint64_t)insE<<" events, "<<(uint64_t)insB<<" bases)"
                 <<"; deletions: "<<fmtRate(delB,bases)<<" per base ("<<(uint64_t)delE<<" events, "<<(uint64_t)delB<<" bases)"<<endl;
-            if(mism/bases>0.02)
+            if(mism/bases>0.05)
                 warnings.push_back(rn+": the substitution rate ("+fmtPct(mism,bases)+") is suspiciously high for Illumina data: check the trusted regions, the reference and the mapping");
             if(expected>0 && (mism/expected>1.5 || mism/expected<0.67))
                 warnings.push_back(rn+": the qualities predict "+fmtRate(expected,bases)+" substitutions per base but "+fmtRate(mism,bases)+" were observed; ART draws substitutions from the qualities, consider --recal");
-            if(m==0) artFlags<<" -ir "<<fmtRate(insB,bases)<<" -dr "<<fmtRate(delB,bases);
-            else     artFlags<<" -ir2 "<<fmtRate(insB,bases)<<" -dr2 "<<fmtRate(delB,bases);
+            double artIns=artRateFor(insB/bases,L), artDel=artRateFor(delB/bases,L);
+            cerr<<"  art_illumina rates that reproduce them for "<<L<<" bp reads: "<<(m==0 ? "-ir " : "-ir2 ")<<fmtRate(artIns,1)
+                <<" "<<(m==0 ? "-dr " : "-dr2 ")<<fmtRate(artDel,1)<<endl;
+            if(m==0) artFlags<<" -ir "<<fmtRate(artIns,1)<<" -dr "<<fmtRate(artDel,1);
+            else     artFlags<<" -ir2 "<<fmtRate(artIns,1)<<" -dr2 "<<fmtRate(artDel,1);
 
-            // Damage-like pattern: C>T at the first cycles, G>A at the last ones
+            // Damage-like pattern: C>T at the first cycles, G>A at the last
+            // ones, well above both the middle of the read and the reverse
+            // transition at the same cycles (T>C, A>G): the first cycles of a
+            // read can be noisy, but sequencing errors are not that asymmetric.
             int w=min(3,L/4); if(w<1) w=1;
-            double ct5=0, c5=0, ctM=0, cM=0, ga3=0, g3=0, gaM=0, gM=0;
+            double ct5=0, c5=0, tc5=0, t5=0, ctM=0, cM=0;
+            double ga3=0, g3=0, ag3=0, a3=0, gaM=0, gM=0;
             for(int c=0;c<L;c++){
-                double nC=0, nG=0;
-                for(int b=0;b<4;b++){ nC+=ls->sub[(size_t)c*16+1*4+b]; nG+=ls->sub[(size_t)c*16+2*4+b]; }
-                double ct=ls->sub[(size_t)c*16+1*4+3], ga=ls->sub[(size_t)c*16+2*4+0];
-                if(c<w){ ct5+=ct; c5+=nC; }
-                else if(c>=L-w){ ga3+=ga; g3+=nG; }
+                double nA=0, nC=0, nG=0, nT=0;
+                for(int b=0;b<4;b++){
+                    nA+=ls->sub[(size_t)c*16+0*4+b]; nC+=ls->sub[(size_t)c*16+1*4+b];
+                    nG+=ls->sub[(size_t)c*16+2*4+b]; nT+=ls->sub[(size_t)c*16+3*4+b];
+                }
+                double ct=ls->sub[(size_t)c*16+1*4+3], tc=ls->sub[(size_t)c*16+3*4+1];
+                double ga=ls->sub[(size_t)c*16+2*4+0], ag=ls->sub[(size_t)c*16+0*4+2];
+                if(c<w){ ct5+=ct; c5+=nC; tc5+=tc; t5+=nT; }
+                else if(c>=L-w){ ga3+=ga; g3+=nG; ag3+=ag; a3+=nA; }
                 if(c>=L/4 && c<L-L/4){ ctM+=ct; cM+=nC; gaM+=ga; gM+=nG; }
             }
-            if(!opt.noDamage && c5>1000 && cM>1000){
-                double r5=ct5/c5, rM=ctM/cM;
-                if(r5>0.005 && r5>3*rM)
-                    warnings.push_back(rn+": C>T at the first "+stringify(w)+" cycles ("+fmtPct(ct5,c5)+") is well above the middle of the read ("+fmtPct(ctM,cM)+"): this looks like ancient DNA damage, which the profile would absorb; consider --no-damage or a modern control (PhiX)");
+            if(!opt.noDamage && c5>1000 && cM>1000 && t5>1000){
+                double r5=ct5/c5, rM=ctM/cM, rT=tc5/t5;
+                if(r5>0.005 && r5>3*rM && r5>3*rT)
+                    warnings.push_back(rn+": C>T at the first "+stringify(w)+" cycles ("+fmtPct(ct5,c5)+") is well above the middle of the read ("+fmtPct(ctM,cM)+") and above T>C at the same cycles ("+fmtPct(tc5,t5)+"): this looks like ancient DNA damage, which the profile would absorb; consider --no-damage or a modern control (PhiX)");
             }
-            if(!opt.noDamage && g3>1000 && gM>1000){
-                double r3=ga3/g3, rM=gaM/gM;
-                if(r3>0.005 && r3>3*rM)
-                    warnings.push_back(rn+": G>A at the last "+stringify(w)+" cycles ("+fmtPct(ga3,g3)+") is well above the middle of the read ("+fmtPct(gaM,gM)+"): this looks like ancient DNA damage; consider --no-damage");
+            if(!opt.noDamage && g3>1000 && gM>1000 && a3>1000){
+                double r3=ga3/g3, rM=gaM/gM, rA=ag3/a3;
+                if(r3>0.005 && r3>3*rM && r3>3*rA)
+                    warnings.push_back(rn+": G>A at the last "+stringify(w)+" cycles ("+fmtPct(ga3,g3)+") is well above the middle of the read ("+fmtPct(gaM,gM)+") and above A>G at the same cycles ("+fmtPct(ag3,a3)+"): this looks like ancient DNA damage; consider --no-damage");
             }
         }else{
             warnings.push_back(rn+": no base in a trusted region could be compared to the reference: no error statistics");
