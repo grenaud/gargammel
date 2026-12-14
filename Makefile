@@ -5,11 +5,11 @@ OS := $(shell uname)
 export BAMTOOLSLIB = $(realpath ./bamtools/build/src)
 
 
-all: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim art_src_MountRainier/art_illumina_src/art_illumina.o
+all: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim src/seqProf art_src_MountRainier/art_illumina_src/art_illumina.o
 
 # Everything but ART: gargammel.pl then runs seqSim for the adapters and the
 # sequencing (--sim seqsim), and nothing is fetched from Dropbox.
-noart: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim
+noart: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim src/seqProf
 
 # ART alone (downloaded, patched and built), for gargammel.pl --sim art
 art: art_src_MountRainier/art_illumina_src/art_illumina.o
@@ -29,6 +29,9 @@ src/deamSim: libgab/libgab.a bamtools/lib/libbamtools.so
 	make -C src
 
 src/adptSim: libgab/libgab.a bamtools/lib/libbamtools.so
+	make -C src
+
+src/seqProf: libgab/libgab.a bamtools/lib/libbamtools.so
 	make -C src
 
 libgab/libgab.h:
@@ -88,7 +91,7 @@ static: all
 	cd art_src_MountRainier/ && $(MAKE) art_illumina LDFLAGS="-static"
 	@echo ""
 	@echo "Static binaries:"
-	@for b in src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof src/seqSim art_src_MountRainier/art_illumina; do \
+	@for b in src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof src/seqSim src/seqProf art_src_MountRainier/art_illumina; do \
 		if file $$b 2>/dev/null | grep -q 'statically linked'; then echo "  ok      $$b"; else echo "  DYNAMIC $$b"; fi; \
 	done
 

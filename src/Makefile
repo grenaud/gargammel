@@ -16,7 +16,7 @@ ifdef STATIC
 LDFLAGS  += -static
 endif
 
-BINARIES = fragSim deamSim adptSim fasta2fastas damage_patterns2prof mapDamage2prof seqSim
+BINARIES = fragSim deamSim adptSim fasta2fastas damage_patterns2prof mapDamage2prof seqSim seqProf
 
 
 all: $(BINARIES)
@@ -93,8 +93,14 @@ fasta2fastas.o:	fasta2fastas.cpp
 fasta2fastas:	fasta2fastas.o 
 	${CXX} -o $@ $^ $(LDLIBS) $(LDFLAGS)
 
+seqProf.o:	seqProf.cpp
+	${CXX} ${CXXFLAGS} seqProf.cpp
+
+seqProf:	seqProf.o
+	${CXX} -o $@ $^ $(LDLIBS) $(LDFLAGS)
+
 clean : clean-seqSim
-	rm -f fragSim.o fragSim deamSim.o deamSim damage_patterns2prof.o damage_patterns2prof mapDamage2prof.o mapDamage2prof adptSim.o adptSim fasta2fastas.o fasta2fastas
+	rm -f fragSim.o fragSim deamSim.o deamSim damage_patterns2prof.o damage_patterns2prof mapDamage2prof.o mapDamage2prof adptSim.o adptSim fasta2fastas.o fasta2fastas seqProf.o seqProf
 
 .PHONY: all static clean clean-seqSim profiles
 
