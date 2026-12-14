@@ -668,28 +668,48 @@ public:
 
 static double phred(double p){ return -10.0*log10(p); }
 
-// Empirical quality of each (cycle, reported quality), shrunk towards the
-// rate of the reported quality over all cycles, itself shrunk towards the
-// rate the reported quality stands for.  PRIOR is the weight of each prior in
-// expected errors, so a cell needs well over that many errors to move far.
-static vector<int> recalibrationMap(const LenStats * ls, int L){
-    const double PRIOR=10.0;
+// Quality to write for each (cycle, reported quality) with --recal.  A
+// reported quality is kept unless the errors seen contradict it: first over
+// all cycles (|z|>3 against the rate it stands for, then the observed rate is
+// used), then at each cycle against that (|z|>4, a stricter bar since there
+// are many cycles; such a cycle keeps the reported quality if it agrees with
+// it, |z|<=3, and gets its own observed rate otherwise).  Calibrated
+// qualities are thus left alone, rather than moved to a neighboring integer
+// by sampling noise.
+static int phredRound(double p){
+    int q=(int)floor(phred(p)+0.5);
+    return max(0,min(MAXQ,q));
+}
+
+static vector<int> recalibrationMap(const LenStats * ls, int L, int & changedQ){
     vector<int> m((size_t)L*NQ);
+    changedQ=0;
     for(int q=0;q<NQ;q++){
         double nq=0, mq=0;
         for(int c=0;c<L;c++){ nq+=ls->qBases[(size_t)c*NQ+q]; mq+=ls->qMism[(size_t)c*NQ+q]; }
-        double eq=pow(10.0,-q/10.0);
-        if(eq>0.75) eq=0.75;
-        double a=PRIOR/eq;
-        double pq=(mq+a*eq)/(nq+a);
-        double b=PRIOR/pq;
+        double eq=min(0.75,pow(10.0,-q/10.0));
+        double pq=eq;
+        int qq=q;
+        if(nq>0){
+            double E=nq*eq;
+            double z=(mq-E)/sqrt(max(1e-12,E*(1-eq)));
+            if(fabs(z)>3){ pq=(mq+0.5)/(nq+1.0); qq=phredRound(pq); if(qq!=q) changedQ++; }
+        }
         for(int c=0;c<L;c++){
             double n=ls->qBases[(size_t)c*NQ+q], mm=ls->qMism[(size_t)c*NQ+q];
-            double p=(mm+b*pq)/(n+b);
-            int qe=(int)floor(phred(p)+0.5);
-            if(qe<0) qe=0;
-            if(qe>MAXQ) qe=MAXQ;
-            m[(size_t)c*NQ+q]=qe;
+            int qc=qq;
+            if(n>0){
+                double E=n*pq;
+                double z=(mm-E)/sqrt(max(1e-12,E*(1-pq)));
+                if(fabs(z)>4){
+                    // unlike the other cycles: keep the reported quality if
+                    // this cycle agrees with it, else use what it shows
+                    double E0=n*eq;
+                    double z0=(mm-E0)/sqrt(max(1e-12,E0*(1-eq)));
+                    qc=(fabs(z0)<=3) ? q : phredRound((mm+0.5)/(n+1.0));
+                }
+            }
+            m[(size_t)c*NQ+q]=qc;
         }
     }
     return m;
@@ -1124,7 +1144,15 @@ int main(int argc, char *argv[]){
             warnings.push_back(rn+": only "+stringify(ls->reads)+" reads of the profile length; the per-cycle quality distributions will be noisy (aim for 100,000 or more)");
 
         vector<int> rmap;
-        if(opt.recal) rmap=recalibrationMap(ls,L);
+        if(opt.recal){
+            int changedQ=0;
+            rmap=recalibrationMap(ls,L,changedQ);
+            uint64_t changedCells=0;
+            for(int c=0;c<L;c++) for(int q=0;q<NQ;q++)
+                if(rmap[(size_t)c*NQ+q]!=q && ls->qBases[(size_t)c*NQ+q]>0) changedCells++;
+            cerr<<"  --recal: "<<changedQ<<" reported quality value(s) recalibrated over all cycles; "
+                <<changedCells<<" (cycle, quality) cell(s) with data written with a different quality"<<endl;
+        }
         string pf=opt.outPrefix+rn+".txt";
         int fallbacks=0, emptyCycles=0;
         uint64_t merged=0;
@@ -1163,7 +1191,8 @@ int main(int argc, char *argv[]){
         double expected=0; // errors the qualities predict
         for(int c=0;c<L;c++) for(int q=0;q<NQ;q++) expected+=ls->qBases[(size_t)c*NQ+q]*pow(10.0,-q/10.0);
         if(bases>0){
-            cerr<<"  substitution rate: "<<fmtRate(mism,bases)<<" (the qualities predict "<<fmtRate(expected,bases)<<")"<<endl;
+            cerr<<"  substitution rate: "<<fmtRate(mism,bases)<<" (the qualities predict "<<fmtRate(expected,bases)<<")"
+                <<(opt.noDamage ? ", C>T and G>A not counted" : "")<<endl;
             cerr<<"  by type (per reference base):";
             int k=0;
             for(int a=0;a<4;a++) for(int b=0;b<4;b++){
