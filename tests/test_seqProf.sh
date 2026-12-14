@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+#
+# Tests for seqProf.
+#
+# Hand-made alignments with known errors check the orientation of reverse
+# reads, the error, indel and clip accounting, the read filters, the
+# variation mask and the edge cases (empty BED, regions at contig ends,
+# single-end data, unsorted input, several BAM files).  If art_illumina has
+# been built, a small closed loop follows: reads simulated with a built-in
+# profile, profiled, and simulated again with the learned profile.
+#
+# Needs samtools to turn the SAM files into BAM (the tests are skipped
+# without it).
+#
+# Usage:  tests/test_seqProf.sh [--keep] [--seqprof path/to/seqProf]
+#
+# Returns 0 if every test passed, 1 otherwise.
+#
+
+export LC_ALL=C
+
+TESTDIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+GARGDIR="$( dirname "$TESTDIR" )"
+SP="$GARGDIR/src/seqProf"
+ART="$GARGDIR/art_src_MountRainier/art_illumina"
+KEEP=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+	--keep)    KEEP=1; shift ;;
+	--seqprof) SP="$2"; shift 2 ;;
+	-h|--help) sed -n '2,19p' "$0" | sed 's/^# \?//'; exit 0 ;;
+	*)         echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+done
+
+NPASS=0; NFAIL=0; NSKIP=0
+pass() { NPASS=$((NPASS+1)); printf '  ok   %s\n' "$1"; }
+fail() { NFAIL=$((NFAIL+1)); printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '       %s\n' "$2"; return 0; }
+skip() { NSKIP=$((NSKIP+1)); printf '  skip %s (%s)\n' "$1" "$2"; }
+eq()   { if [ "x$2" = "x$3" ]; then pass "$1"; else fail "$1" "expected [$2] but got [$3]"; fi; }
+group() { printf '\n== %s\n' "$1"; }
+
+if [ ! -x "$SP" ]; then echo "seqProf not built ($SP), run make first" >&2; exit 1; fi
+if ! command -v samtools >/dev/null 2>&1; then
+    echo "samtools not found: seqProf tests skipped"
+    exit 0
+fi
+
+W=$(mktemp -d "${TMPDIR:-/tmp}/seqprof-test.XXXXXX") || exit 1
+[ -z "$KEEP" ] && trap 'rm -rf "$W"' EXIT
+[ -n "$KEEP" ] && echo "working directory: $W"
+
+# A pseudo-random reference, the same on every machine: chr1 (2000 bp) and chr2 (500 bp)
+awk 'BEGIN{ s=12345; split("A C G T",b," ");
+    n["chr1"]=2000; n["chr2"]=500;
+    for(c=1;c<=2;c++){ name="chr" c; printf(">%s\n",name); line="";
+        for(i=0;i<n[name];i++){ s=(s*1103515245+12345)%2147483648; line=line b[int(s/65536)%4+1];
+            if(length(line)==60){ print line; line="" } }
+        if(line!="") print line } }' > "$W/ref.fa"
+R1=$(awk '/^>/{c++; next} c==1' "$W/ref.fa" | tr -d '\n')
+R2=$(awk '/^>/{c++; next} c==2' "$W/ref.fa" | tr -d '\n')
+
+# other(b): a different base; comp(b): its complement
+other() { case "$1" in A) echo C;; C) echo G;; G) echo T;; T) echo A;; esac; }
+comp()  { case "$1" in A) echo T;; C) echo G;; G) echo C;; T) echo A;; esac; }
+
+HDR=$'@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:2000\n@SQ\tSN:chr2\tLN:500'
+QI="IIIIIIIIII"          # Q40
+QR="+,-./01234"          # Q10..Q19 in SEQ order
+# sam NAME FLAG CHR POS MAPQ CIGAR SEQ QUAL
+sam() { printf '%s\t%s\t%s\t%s\t%s\t%s\t*\t0\t0\t%s\t%s\n' "$@"; }
+
+#########################################################################
+group "orientation, errors, indels and clips"
+# (1-based positions; every read is 10 bp unless said otherwise)
+s=${R1:200:10}; m=${s:2:1}; x=$(other "$m")
+r_mm="${s:0:2}$x${s:3}"               # mismatch at SEQ index 2 of a reverse read
+s=${R1:300:10}; mf=${s:2:1}; xf=$(other "$mf")
+f_mm="${s:0:2}$xf${s:3}"              # mismatch at SEQ index 2 of a forward read
+{
+echo "$HDR"
+sam fwd      0 chr1 101 60 10M  "${R1:100:10}" "$QR"
+sam rev     16 chr1 201 60 10M  "$r_mm"        "$QR"
+sam fmm      0 chr1 301 60 10M  "$f_mm"        "$QI"
+sam soft     0 chr1 401 60 2S8M "$(other ${R1:398:1})$(other ${R1:399:1})${R1:400:8}" "$QI"
+sam hard     0 chr1 501 60 2H8M "${R1:500:8}"  "IIIIIIII"
+sam ins      0 chr1 601 60 5M1I4M "${R1:600:5}A${R1:605:4}" "$QI"
+sam del      0 chr1 701 60 5M2D5M "${R1:700:5}${R1:707:5}" "$QI"
+sam lowmq    0 chr1 801 10 10M  "${R1:800:10}" "$QI"
+sam second 256 chr1 801 60 10M  "${R1:800:10}" "$QI"
+sam supp  2048 chr1 801 60 10M  "${R1:800:10}" "$QI"
+sam dup   1024 chr1 801 60 10M  "${R1:800:10}" "$QI"
+sam qcf    512 chr1 801 60 10M  "${R1:800:10}" "$QI"
+sam long     0 chr1 901 60 12M  "${R1:900:12}" "IIIIIIIIIIII"
+s=${R1:1000:10}
+sam twomm    0 chr1 1001 60 10M "$(other ${s:0:1})${s:1:4}$(other ${s:5:1})${s:6}" "$QI"
+sam outside  0 chr2 101 60 10M  "${R2:100:10}" "$QI"
+sam unmapped 4 '*' 0 0 '*' "${R1:100:10}" "$QI"
+} > "$W/hand.sam"
+samtools view -b -o "$W/hand.bam" "$W/hand.sam" 2>/dev/null
+printf 'chr1\t0\t2000\n' > "$W/chr1.bed"
+
+# --max-mm 0.15: the read with one insertion has 9 aligned bases (1/9 > 10%),
+# the one with two mismatches still goes (2/10)
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/h" "$W/hand.bam" 2> "$W/h.log"
+eq "runs on the hand-made BAM" 0 $?
+eq "R1 profile written" yes "$( [ -s "$W/hR1.txt" ] && echo yes || echo no)"
+eq "no R2 profile for single-end data" no "$( [ -e "$W/hR2.txt" ] && echo yes || echo no)"
+eq "profile has 6 symbols x 10 cycles x 2 lines" 120 "$(wc -l < "$W/hR1.txt" | tr -d ' ')"
+for k in "secondary alignment:1" "supplementary alignment:1" "failed QC:1" "duplicate:1" \
+	 "unmapped:1" "mapping quality below:1" "too many mismatches:1" "no aligned base in a trusted region:1"; do
+    eq "skipped: ${k%%:*}" "${k##*:}" "$(grep "    ${k%%:*}" "$W/h.log" | awk '{print $NF}')"
+done
+eq "the 12 bp read is dropped (modal length 10)" "1 longer" "$(grep -o '[0-9]* longer' "$W/h.log")"
+eq "soft-clipped bases reported" 2 "$(grep -o 'soft-clipped bases (never counted as errors): [0-9]*' "$W/h.log" | awk '{print $NF}')"
+eq "hard-clipped read kept" 1 "$(grep -o 'reads with hard clips (kept, clipped cycles not counted): [0-9]*' "$W/h.log" | awk '{print $NF}')"
+
+# Cycle 1 of the profile: Q10 from the forward read, Q19 from the reverse
+# read (its last SEQ quality), Q40 from the others (the hard-clipped read
+# has no cycle 1; the soft-clipped one does).
+eq "cycle 1 qualities (reverse read reoriented)" "10 19 40" "$(awk -F'\t' '$1=="." && $2==0 {print; exit}' "$W/hR1.txt" | cut -f3- | tr '\t' ' ')"
+eq "cycle 1 counts" "1 2 6" "$(awk -F'\t' '$1=="." && $2==0 {n++} n==2 {print; exit}' "$W/hR1.txt" | cut -f3- | tr '\t' ' ')"
+eq "cycle 10 qualities" "10 19 40" "$(awk -F'\t' '$1=="." && $2==9 {print; exit}' "$W/hR1.txt" | cut -f3- | tr '\t' ' ')"
+eq "cycle 10 counts: Q10 from the reverse read" "1 2 7" "$(awk -F'\t' '$1=="." && $2==9 {n++} n==2 {print; exit}' "$W/hR1.txt" | cut -f3- | tr '\t' ' ')"
+eq "cycle 1 has no data from the hard-clipped read (6 reads, not 7)" 6 "$(awk -F'\t' '$1=="." && $2==0 {n++} n==2 {print $NF; exit}' "$W/hR1.txt")"
+eq "cycle 3 has the hard-clipped read (7 reads)" 7 "$(awk -F'\t' '$1=="." && $2==2 {n++} n==2 {print $NF; exit}' "$W/hR1.txt")"
+eq "per-base rows: N rows are empty" "N	0" "$(grep -P '^N\t0' "$W/hR1.txt" | head -n 1)"
+
+# stats: columns 2 read, 3 cycle, 7 mismatches; substitution columns 9-20
+col() { head -n 1 "$W/h.stats.tsv" | tr '\t' '\n' | grep -n -x "$1" | cut -d: -f1; }
+cyc() { awk -F'\t' -v c="$1" -v k="$2" '$1=="CYCLE" && $3==c {print $k}' "$W/h.stats.tsv"; }
+# forward mismatch at SEQ index 2 = cycle 3, type mf>xf
+eq "forward mismatch at cycle 3, type $mf>$xf" 1 "$(cyc 3 "$(col "$mf>$xf")")"
+# reverse mismatch at SEQ index 2 = cycle 8, type comp(m)>comp(x)
+cm=$(comp "$m"); cx=$(comp "$x")
+eq "reverse mismatch at cycle 8, type $cm>$cx (complemented)" 1 "$(cyc 8 "$(col "$cm>$cx")")"
+eq "no other mismatch" 2 "$(awk -F'\t' '$1=="CYCLE"{s+=$7} END{print s}' "$W/h.stats.tsv")"
+eq "insertion after cycle 5, at cycle 6" 1 "$(cyc 6 "$(col ins_bases)")"
+eq "deletion of 2 bases after cycle 5" 2 "$(cyc 5 "$(col del_bases)")"
+eq "soft-clipped and hard-clipped reads not compared at cycle 1" "5" "$(cyc 1 "$(col bases_compared)")"
+
+#########################################################################
+group "qualities from the trusted regions only, BED at a contig end"
+printf 'chr1\t0\t105\nchr1\t1995\t2500\n' > "$W/ends.bed"   # past the end: clipped
+"$SP" -r "$W/ref.fa" -b "$W/ends.bed" --qual-from region -o "$W/e" "$W/hand.bam" 2> "$W/e.log"
+eq "runs with a BED reaching past the contig end" 0 $?
+eq "trusted bp after clipping to the contig" "110" "$(grep -o '[0-9]* bp after merging and clipping' "$W/e.log" | awk '{print $1}')"
+# only the first 5 bases of the forward read (cycles 1-5) are trusted
+eq "region mode: cycle 1 has only the trusted base" "10" "$(awk -F'\t' '$1=="." && $2==0 {print $3; exit}' "$W/eR1.txt")"
+eq "region mode: cycle 6 borrows from the nearest cycle with data" "14" "$(awk -F'\t' '$1=="." && $2==5 {print $3; exit}' "$W/eR1.txt")"
+grep -q "had no quality data" "$W/e.log" && pass "warns about cycles without data" || fail "warns about cycles without data"
+
+#########################################################################
+group "empty BED"
+: > "$W/empty.bed"
+"$SP" -r "$W/ref.fa" -b "$W/empty.bed" -o "$W/n" "$W/hand.bam" 2> "$W/n.log"
+eq "empty BED is an error by default" 1 $?
+"$SP" -r "$W/ref.fa" -b "$W/empty.bed" --qual-from all -o "$W/n" "$W/hand.bam" 2> "$W/n.log"
+eq "empty BED with --qual-from all: qualities only" 0 $?
+eq "  ... profile written" yes "$( [ -s "$W/nR1.txt" ] && echo yes || echo no)"
+
+#########################################################################
+group "unsorted input, several inputs, paired reads"
+{ echo "$HDR"; sam b 0 chr1 501 60 10M "${R1:500:10}" "$QI"; sam a 0 chr1 101 60 10M "${R1:100:10}" "$QI"; } > "$W/unsorted.sam"
+samtools view -b -o "$W/unsorted.bam" "$W/unsorted.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/u" "$W/unsorted.bam" 2> "$W/u.log"
+eq "unsorted BAM refused while masking" 1 $?
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --no-mask -o "$W/u" "$W/unsorted.bam" 2> "$W/u.log"
+eq "unsorted BAM accepted with --no-mask" 0 $?
+
+# Splitting a BAM in two and giving both gives the same profile as the whole
+samtools view -h "$W/hand.bam" 2>/dev/null | awk '/^@/ || NR%2==0' | samtools view -b -o "$W/half1.bam" - 2>/dev/null
+samtools view -h "$W/hand.bam" 2>/dev/null | awk '/^@/ || NR%2==1' | samtools view -b -o "$W/half2.bam" - 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/two" "$W/half1.bam" "$W/half2.bam" 2> "$W/two.log"
+eq "two inputs merged: same profile as one" "$(cksum < "$W/hR1.txt")" "$(cksum < "$W/twoR1.txt")"
+
+# Paired reads: R1 and R2 profiled apart, R2 from flag 0x80
+{ echo "$HDR"
+  sam p 99  chr1 101 60 10M "${R1:100:10}" "$QI"
+  sam p 147 chr1 151 60 10M "${R1:150:10}" "$QR"
+} > "$W/pair.sam"
+samtools view -b -o "$W/pair.bam" "$W/pair.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/p" "$W/pair.bam" 2> "$W/p.log"
+eq "paired: R2 profile written" yes "$( [ -s "$W/pR2.txt" ] && echo yes || echo no)"
+eq "paired: R2 cycle 1 is the last SEQ quality of the reverse mate" "19" "$(awk -F'\t' '$1=="." && $2==0 {print $3; exit}' "$W/pR2.txt")"
+
+#########################################################################
+group "variation mask"
+# 20 reads over position 1101; in 10 of them the base there is changed:
+# a heterozygous site, masked; with --no-mask its 10 differences count.
+{ echo "$HDR"
+  for i in $(seq 0 19); do
+      p=$((1092+i/4)); o=$((p-1)); off=$((1100-o))
+      s=${R1:$o:10}
+      if [ $((i%2)) = 0 ]; then s="${s:0:$off}$(other ${s:$off:1})${s:$((off+1))}"; fi
+      sam het$i 0 chr1 $p 60 10M "$s" "$QI"
+  done
+} > "$W/het.sam"
+samtools view -b -o "$W/het.bam" "$W/het.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/m" "$W/het.bam" 2> "$W/m.log"
+eq "heterozygous site masked" 1 "$(grep -o '([0-9]* of' "$W/m.log" | tr -d '(' | awk '{print $1}')"
+eq "no error counted at the masked site" 0 "$(awk -F'\t' '$1=="CYCLE"{s+=$7} END{print s}' "$W/m.stats.tsv")"
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --no-mask -o "$W/m2" "$W/het.bam" 2> "$W/m2.log"
+eq "--no-mask counts them" 10 "$(awk -F'\t' '$1=="CYCLE"{s+=$7} END{print s}' "$W/m2.stats.tsv")"
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --mask-depth 21 -o "$W/m3" "$W/het.bam" 2> "$W/m3.log"
+eq "not masked below --mask-depth" 10 "$(awk -F'\t' '$1=="CYCLE"{s+=$7} END{print s}' "$W/m3.stats.tsv")"
+
+#########################################################################
+group "closed loop with art_illumina"
+if [ ! -x "$ART" ]; then
+    skip "closed loop" "art_illumina not built"
+else
+    awk 'BEGIN{ s=777; split("A C G T",b," "); print ">big"; line="";
+	for(i=0;i<200000;i++){ s=(s*1103515245+12345)%2147483648; line=line b[int(s/65536)%4+1];
+	    if(length(line)==60){ print line; line="" } } if(line!="") print line }' > "$W/big.fa"
+    printf 'big\t0\t200000\n' > "$W/big.bed"
+    "$ART" -ss HS25 -sam -na -q -i "$W/big.fa" -p -l 100 -f 20 -m 300 -s 30 -rs 7 -o "$W/sa" >/dev/null 2>&1
+    samtools sort -o "$W/sa.bam" "$W/sa.sam" 2>/dev/null
+    "$SP" -r "$W/big.fa" -b "$W/big.bed" -o "$W/la" "$W/sa.bam" 2> "$W/la.log"
+    eq "profiles learned from ART reads" 0 $?
+    "$ART" -1 "$W/laR1.txt" -2 "$W/laR2.txt" -sam -na -q -i "$W/big.fa" -p -l 100 -f 20 -m 300 -s 30 -rs 8 -o "$W/sb" >/dev/null 2>&1
+    eq "art_illumina accepts the learned profiles" 0 $?
+    samtools sort -o "$W/sb.bam" "$W/sb.sam" 2>/dev/null
+    "$SP" -r "$W/big.fa" -b "$W/big.bed" -o "$W/lb" "$W/sb.bam" 2> "$W/lb.log"
+    # mean quality and substitution rate of both runs agree within 2%
+    for r in R1 R2; do
+	read qa ea <<< "$(awk -F'\t' -v r=$r '$1=="CYCLE" && $2==r {q+=$5; b+=$6; m+=$7; n++} END{printf "%.4f %.6f", q/n, m/b}' "$W/la.stats.tsv")"
+	read qb eb <<< "$(awk -F'\t' -v r=$r '$1=="CYCLE" && $2==r {q+=$5; b+=$6; m+=$7; n++} END{printf "%.4f %.6f", q/n, m/b}' "$W/lb.stats.tsv")"
+	ok=$(awk -v a=$qa -v b=$qb 'BEGIN{d=a-b; if(d<0)d=-d; print (d<0.02*a) ? "yes" : "no"}')
+	eq "$r: mean quality $qa vs $qb" yes "$ok"
+	ok=$(awk -v a=$ea -v b=$eb 'BEGIN{d=a-b; if(d<0)d=-d; print (d<0.1*a) ? "yes" : "no"}')
+	eq "$r: substitution rate $ea vs $eb (within 10%)" yes "$ok"
+    done
+    rm -f "$W"/s[ab]*.fq "$W"/s[ab].sam
+fi
+
+printf '\n%d passed, %d failed, %d skipped\n' "$NPASS" "$NFAIL" "$NSKIP"
+[ "$NFAIL" -eq 0 ]
