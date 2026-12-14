@@ -27,7 +27,7 @@ TESTDIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 GARGDIR="$( dirname "$TESTDIR" )"
 SRCDIR="$GARGDIR/src"
 
-TESTGROUPS="usage fasta2fastas fragSim deamSim adptSim mapDamage2prof damage_patterns2prof art pipeline gargammel"
+TESTGROUPS="usage fasta2fastas fragSim deamSim adptSim mapDamage2prof damage_patterns2prof art seqSim seqSim_aarch64 pipeline gargammel"
 
 ONLY=""
 KEEP=""
@@ -1141,6 +1141,295 @@ test_art() {
 }
 
 #####################################################################
+# seqSim: adptSim + art_illumina in one program (src/seqSim.cpp)
+#####################################################################
+
+# the reads of a fastq, one per line
+fq_seqs()  { fa_cat "$1" | awk 'NR%4==2'; }
+fq_quals() { fa_cat "$1" | awk 'NR%4==0'; }
+fq_count() { fa_cat "$1" | awk 'END{print NR/4}'; }
+fq_lenset() { fq_seqs "$1" | awk '{print length($0)}' | sort -n -u | tr '\n' ',' ; }
+# md5 of the content, compressed or not
+c_md5() { fa_cat "$1" | md5sum | cut -c1-32; }
+
+SS_ADF="AGATCGGAAGAGCACACGTCTGAACTCCAGTCACCGATTCGATCTCGTATGCCGTCTTCTGCTTG"
+SS_ADR="AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGTAGATCTCGGTGGTCGCCGTATCATTT"
+
+# fragments of 20 to 119bp, cut from the reference so that most of them are
+# shorter than a 75bp read and run into the adapter
+ensure_ss_fragments() {
+    [ -s "$W/ss_frag.fa" ] && return 0
+    awk '!/^>/{s=s $0} END{
+	x=7; p=1;
+	for(n=1;n<=2000;n++){
+	    x=(16807*x)%2147483647; len=20+x%100;
+	    if(p+len>length(s)) p=1;
+	    printf ">ssf%d\n%s\n", n, substr(s,p,len); p+=len+3;
+	}
+    }' "$REF" > "$W/ss_frag.fa"
+    gzip -c "$W/ss_frag.fa" > "$W/ss_frag.fa.gz"
+}
+
+# the error-free templates of read 1 and read 2: fragment, then adapter, cut
+# to [len] (all the fragments here are long enough to need no padding)
+ss_templates() {
+    local len="$1"
+    fa_seqs "$W/ss_frag.fa" | awk -v a="$SS_ADF" -v l="$len" '{print substr(toupper($0) a,1,l)}' > "$W/ss_t1.txt"
+    fa_seqs "$W/ss_frag.fa" | revcomp | awk -v a="$SS_ADR" -v l="$len" '{print substr(toupper($0) a,1,l)}' > "$W/ss_t2.txt"
+}
+
+# how many reads differ from their template
+ss_ndiff() { paste "$1" <(fq_seqs "$2") | awk '$1!=$2{d++} END{print d+0}'; }
+
+test_seqSim() {
+    group "seqSim"
+    local prog="$SRCDIR/seqSim"
+    [ -x "$prog" ] || { skip "seqSim" "not built, run 'make -C src seqSim'"; return; }
+    ensure_ss_fragments
+    local FR="$W/ss_frag.fa"
+
+    # --- usage and the embedded profiles --------------------------------
+    run ss-noarg "$prog"
+    eq "seqSim with no argument exits 1" 1 "$RC"
+    run ss-help "$prog" --help
+    ok "seqSim --help exits 0" "$RC"
+    if grep -q 'Weichun Huang' "$W/ss-help.out" && grep -q 'Bioinformatics 28' "$W/ss-help.out"; then
+	pass "--help credits ART and cites it"
+    else
+	fail "--help credits ART and cites it"
+    fi
+    run ss-profiles "$prog" --profiles
+    eq "--profiles lists the 14 built-in profiles of art_illumina -ss" 14 "$(wc -l < "$W/ss-profiles.out" | tr -d ' ')"
+    eq "--profiles covers the 11 sequencing systems" \
+       "GA1,GA2,HS10,HS20,HS25,HSXn,HSXt,MSv1,MSv3,MinS,NS50," \
+       "$(cut -f1 "$W/ss-profiles.out" | sort -u | tr '\n' ',')"
+    local bad=0 nprof=0 p
+    for p in $(cut -f4,5 "$W/ss-profiles.out" | tr '\t' '\n' | grep -v '^-$' | sort -u); do
+	nprof=$((nprof+1))
+	cmp -s <("$prog" --dumpprofile "$p") "$SRCDIR/seqsim_profiles/$p.txt" || bad=$((bad+1))
+    done
+    eq "the $nprof embedded profiles are the ones in src/seqsim_profiles" 0 "$bad"
+
+    # --- paired end -------------------------------------------------------
+    local A="-ss HS25 -p -l 75"
+    run ss-pe1 "$prog" $A --seed 11 -o "$W/ss_pe1" "$FR"
+    ok "a paired-end run completes" "$RC" "$(lasterr ss-pe1)"
+    eq "one read pair per fragment (first reads)" 2000 "$(fq_count "$W/ss_pe11.fq")"
+    eq "one read pair per fragment (second reads)" 2000 "$(fq_count "$W/ss_pe12.fq")"
+    eq "the first reads are 75bp" "75," "$(fq_lenset "$W/ss_pe11.fq")"
+    eq "the second reads are 75bp" "75," "$(fq_lenset "$W/ss_pe12.fq")"
+    eq "sequence and quality have the same length" 0 \
+       "$(awk 'NR%4==2{s=length($0)} NR%4==0{if(length($0)!=s) bad++} END{print bad+0}' "$W/ss_pe11.fq" "$W/ss_pe12.fq")"
+    eq "the reads are named as art_illumina names them" 0 \
+       "$(paste <(fa_seqs "$FR" | awk 'BEGIN{n=0}{n++; print "@ssf" n "-2/1"}') <(awk 'NR%4==1' "$W/ss_pe11.fq") | awk '$1!=$2{b++} END{print b+0}')"
+    eq "the mates carry the same name, /1 and /2" 0 \
+       "$(paste <(awk 'NR%4==1' "$W/ss_pe11.fq" | sed 's,/1$,,') <(awk 'NR%4==1' "$W/ss_pe12.fq" | sed 's,/2$,,') | awk '$1!=$2{b++} END{print b+0}')"
+    eq "the qualities are phred+33 scores between 2 and 41" 0 \
+       "$(fq_quals "$W/ss_pe11.fq" | LC_ALL=C grep -c '[^#-J]')"
+
+    # --- reproducibility ----------------------------------------------------
+    run ss-pe2 "$prog" $A --seed 11 -o "$W/ss_pe2" "$FR"
+    eq "the same seed gives the same first reads" "$(c_md5 "$W/ss_pe11.fq")" "$(c_md5 "$W/ss_pe21.fq")"
+    eq "the same seed gives the same second reads" "$(c_md5 "$W/ss_pe12.fq")" "$(c_md5 "$W/ss_pe22.fq")"
+    run ss-pe3 "$prog" $A --seed 12 -o "$W/ss_pe3" "$FR"
+    ne "a different seed gives different reads" "$(c_md5 "$W/ss_pe11.fq")" "$(c_md5 "$W/ss_pe31.fq")"
+    run ss-rs "$prog" $A -rs 11 -o "$W/ss_rs" "$FR"
+    eq "-rs is the same as --seed" "$(c_md5 "$W/ss_pe11.fq")" "$(c_md5 "$W/ss_rs1.fq")"
+
+    # --- input and output forms ----------------------------------------
+    run ss-gzin "$prog" $A --seed 11 -o "$W/ss_gzin" "$FR.gz"
+    eq "a gzipped input gives the same reads" "$(c_md5 "$W/ss_pe11.fq")" "$(c_md5 "$W/ss_gzin1.fq")"
+    cat "$FR" | "$prog" $A --seed 11 -o "$W/ss_stdin" - >/dev/null 2>"$W/ss-stdin.err"
+    eq "the input can be read from stdin (-)" "$(c_md5 "$W/ss_pe11.fq")" "$(c_md5 "$W/ss_stdin1.fq")"
+    "$prog" $A --seed 11 -o "$W/ss_stdin2" /dev/stdin < "$FR.gz" >/dev/null 2>"$W/ss-stdin2.err"
+    eq "a gzipped stream on /dev/stdin is read too" "$(c_md5 "$W/ss_pe11.fq")" "$(c_md5 "$W/ss_stdin21.fq")"
+    run ss-i "$prog" $A --seed 11 -i "$FR" -o "$W/ss_i"
+    eq "-i names the input like art_illumina's" "$(c_md5 "$W/ss_pe11.fq")" "$(c_md5 "$W/ss_i1.fq")"
+    run ss-fq "$prog" $A --seed 11 --fq1 "$W/ss_fqa.fq.gz" --fq2 "$W/ss_fqb.fq" "$FR"
+    if is_gzip "$W/ss_fqa.fq.gz"; then pass "a --fq1 name ending in .gz is compressed"; else fail "a --fq1 name ending in .gz is compressed"; fi
+    eq "--fq1/--fq2 hold the same reads as -o" "$(c_md5 "$W/ss_pe11.fq") $(c_md5 "$W/ss_pe12.fq")" \
+       "$(c_md5 "$W/ss_fqa.fq.gz") $(c_md5 "$W/ss_fqb.fq")"
+    run ss-gzl "$prog" $A --seed 11 -gzl 4 -o "$W/ss_gzl" "$FR"
+    if is_gzip "$W/ss_gzl1.fq.gz" && is_gzip "$W/ss_gzl2.fq.gz"; then
+	pass "-gzl 4 writes [prefix]1.fq.gz and [prefix]2.fq.gz"
+    else
+	fail "-gzl 4 writes [prefix]1.fq.gz and [prefix]2.fq.gz"
+    fi
+    eq "the compressed reads are the plain ones" "$(c_md5 "$W/ss_pe11.fq")" "$(c_md5 "$W/ss_gzl1.fq.gz")"
+    # several gzip blocks, deflated by one thread or by three
+    run ss-t1 "$prog" -ss HS25 -p -l 150 -c 30 --seed 3 -gzl 1 -t 1 -o "$W/ss_t1" "$FR"
+    run ss-t3 "$prog" -ss HS25 -p -l 150 -c 30 --seed 3 -gzl 1 -t 3 -o "$W/ss_t3" "$FR"
+    ok "-t 3 runs" "$RC" "$(lasterr ss-t3)"
+    eq "-t 3 writes the same compressed bytes as -t 1" \
+       "$(md5sum < "$W/ss_t11.fq.gz") $(md5sum < "$W/ss_t12.fq.gz")" \
+       "$(md5sum < "$W/ss_t31.fq.gz") $(md5sum < "$W/ss_t32.fq.gz")"
+    eq "-c 30 writes 30 read pairs per fragment" 60000 "$(fq_count "$W/ss_t31.fq.gz")"
+    rm -f "$W"/ss_t[13][12].fq.gz
+
+    # --- single end -------------------------------------------------------
+    run ss-se "$prog" -ss HS25 -l 75 --seed 11 -o "$W/ss_se" "$FR"
+    ok "a single-end run completes" "$RC" "$(lasterr ss-se)"
+    eq "single end writes [prefix].fq and no pair" "" "$(ls "$W"/ss_se1.fq "$W"/ss_se2.fq 2>/dev/null)"
+    eq "one read per fragment" 2000 "$(fq_count "$W/ss_se.fq")"
+    eq "the single-end reads are 75bp" "75," "$(fq_lenset "$W/ss_se.fq")"
+    eq "single-end reads are named [defline]-1" 0 \
+       "$(paste <(fa_seqs "$FR" | awk '{n++; print "@ssf" n "-1"}') <(awk 'NR%4==1' "$W/ss_se.fq") | awk '$1!=$2{b++} END{print b+0}')"
+    "$prog" -ss HS25 -l 75 --seed 11 -o - "$FR" > "$W/ss_se_stdout.fq" 2>"$W/ss-sestdout.err"
+    eq "-o - writes the single-end reads to stdout" "$(c_md5 "$W/ss_se.fq")" "$(c_md5 "$W/ss_se_stdout.fq")"
+
+    # --- adapters: error-free reads show the read-through exactly --------
+    # -qs 93 puts every score at 93 (an error rate of 5e-10) and --noindel
+    # removes the indels, so each read is its template: the fragment, then
+    # the adapter
+    ss_templates 75
+    run ss-exact "$prog" -ss HS25 -p -l 75 --noindel -qs 93 -qs2 93 --seed 5 -o "$W/ss_exact" "$FR"
+    ok "an error-free run completes" "$RC" "$(lasterr ss-exact)"
+    eq "first reads: the fragment, read through into the forward adapter" 0 "$(ss_ndiff "$W/ss_t1.txt" "$W/ss_exact1.fq")"
+    eq "second reads: the reverse complement, read through into the reverse adapter" 0 "$(ss_ndiff "$W/ss_t2.txt" "$W/ss_exact2.fq")"
+    eq "-qs/-qs2 93 shift every score to 93" 0 "$(fq_quals "$W/ss_exact1.fq" "$W/ss_exact2.fq" | tr -d '~\n' | wc -c | tr -d ' ')"
+    local ADPF="TTTTTTTTTTTTTTTTTTTTTTTTTTTTTT" ADPR="GGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
+    run ss-ad "$prog" -ss HS25 -p -l 75 --noindel -qs 93 -qs2 93 -f "$ADPF" -s "$ADPR" --seed 5 -o "$W/ss_ad" "$FR"
+    # (fragments under 45bp are padded beyond fragment + adapter)
+    eq "-f sets the adapter read after the fragment" 0 \
+       "$(paste <(fa_seqs "$FR") <(fq_seqs "$W/ss_ad1.fq") | awk -v a="$ADPF" '{e=substr($1 a,1,75); if(substr($2,1,length(e))!=e) b++} END{print b+0}')"
+    eq "-s sets the adapter of the second read" 0 \
+       "$(paste <(fa_seqs "$FR" | revcomp) <(fq_seqs "$W/ss_ad2.fq") | awk -v a="$ADPR" '{e=substr($1 a,1,75); if(substr($2,1,length(e))!=e) b++} END{print b+0}')"
+    # fragment + 30bp adapter < 150bp: the rest is random bases, seeded
+    run ss-pad1 "$prog" -ss HS25 -l 150 --noindel -qs 93 -f "$ADPF" --adptseed 9 --seed 5 -o "$W/ss_pad1" "$FR"
+    run ss-pad2 "$prog" -ss HS25 -l 150 --noindel -qs 93 -f "$ADPF" --adptseed 9 --seed 5 -o "$W/ss_pad2" "$FR"
+    run ss-pad3 "$prog" -ss HS25 -l 150 --noindel -qs 93 -f "$ADPF" --adptseed 10 --seed 5 -o "$W/ss_pad3" "$FR"
+    eq "reads longer than fragment and adapter are padded to the read length" "150," "$(fq_lenset "$W/ss_pad1.fq")"
+    eq "the padded reads start with the fragment and the adapter" 0 \
+       "$(paste <(fa_seqs "$FR") <(fq_seqs "$W/ss_pad1.fq") | awk -v a="$ADPF" '{e=$1 a; if(substr($2,1,length(e))!=e) b++} END{print b+0}')"
+    eq "--adptseed reproduces the padding" "$(c_md5 "$W/ss_pad1.fq")" "$(c_md5 "$W/ss_pad2.fq")"
+    ne "another --adptseed pads differently" "$(c_md5 "$W/ss_pad1.fq")" "$(c_md5 "$W/ss_pad3.fq")"
+
+    # --- indels -------------------------------------------------------------
+    run ss-ind "$prog" -ss HS25 -p -l 75 -qs 93 -qs2 93 --seed 5 -o "$W/ss_ind" "$FR"
+    local n1 n2
+    n1=$(ss_ndiff "$W/ss_t1.txt" "$W/ss_ind1.fq"); n2=$(ss_ndiff "$W/ss_t2.txt" "$W/ss_ind2.fq")
+    # at the default rates about 1.5% of the first and 2.8% of the second
+    # 75bp reads carry an indel: 30 and 56 of 2000
+    eq "with the default rates, 10 to 60 of 2000 first reads carry an indel" 1 "$(awk -v n="$n1" 'BEGIN{print (n>=10 && n<=60)?1:0}')"
+    eq "and 25 to 100 of 2000 second reads, the rates being higher" 1 "$(awk -v n="$n2" 'BEGIN{print (n>=25 && n<=100)?1:0}')"
+    eq "the reads with an indel keep the read length" "75," "$(fq_lenset "$W/ss_ind1.fq")"
+    run ss-noind0 "$prog" -ss HS25 -p -l 75 -qs 93 -qs2 93 -ir 0 -dr 0 -ir2 0 -dr2 0 --seed 5 -o "$W/ss_noind0" "$FR"
+    eq "-ir 0 -dr 0 -ir2 0 -dr2 0 is the same as --noindel" \
+       "$(c_md5 "$W/ss_exact1.fq") $(c_md5 "$W/ss_exact2.fq")" "$(c_md5 "$W/ss_noind01.fq") $(c_md5 "$W/ss_noind02.fq")"
+
+    # --- the substitution errors follow the qualities ----------------------
+    run ss-err "$prog" -ss HS25 -p -l 75 --noindel -qs -10 -qs2 -10 -c 5 --seed 6 -o "$W/ss_err" "$FR"
+    # observed vs expected (10^(-Q/10)) number of mismatches over all bases
+    local oe
+    oe=$(paste <(awk '{for(i=0;i<5;i++) print}' "$W/ss_t1.txt") <(fq_seqs "$W/ss_err1.fq") <(fq_quals "$W/ss_err1.fq") | awk '
+	BEGIN{ for(i=33;i<127;i++) ord[sprintf("%c",i)]=i }
+	{ for(i=1;i<=length($1);i++){ q=ord[substr($3,i,1)]-33; e+=10^(-q/10); if(substr($1,i,1)!=substr($2,i,1)) o++ } }
+	END{ printf "%.3f", o/e }')
+    eq "the mismatches match the error rate the qualities announce (obs/exp within 5%)" 1 \
+       "$(awk -v r="$oe" 'BEGIN{print (r>0.95 && r<1.05)?1:0}')"
+
+    # --- every built-in profile ----------------------------------------------
+    local sys plen r2 nbad=0 line
+    while IFS=$'\t' read -r sys _ plen _ r2; do
+	"$prog" -q -ss "$sys" -l "$plen" --seed 1 -o "$W/ss_sys" "$FR" 2>/dev/null \
+	    && [ "$(fq_lenset "$W/ss_sys.fq")" = "$plen," ] || { nbad=$((nbad+1)); echo "  $sys $plen se" >> "$W/ss-sys.err"; }
+	if [ "$r2" != "-" ]; then
+	    "$prog" -q -ss "$sys" -p -l "$plen" --seed 1 -o "$W/ss_sys" "$FR" 2>/dev/null \
+		&& [ "$(fq_lenset "$W/ss_sys2.fq")" = "$plen," ] || { nbad=$((nbad+1)); echo "  $sys $plen pe" >> "$W/ss-sys.err"; }
+	fi
+    done < "$W/ss-profiles.out"
+    eq "every built-in profile simulates reads at its full length, se and pe" 0 "$nbad"
+    run ss-long "$prog" -ss HS25 -l 151 --seed 1 -o "$W/ss_long" "$FR"
+    ne "a read length beyond the longest profile is refused" 0 "$RC"
+    run ss-mins "$prog" -ss MinS -p -l 50 --seed 1 -o "$W/ss_mins" "$FR"
+    ne "MinS is refused for paired-end reads, as in art_illumina" 0 "$RC"
+    run ss-badsys "$prog" -ss XYZ -l 50 --seed 1 -o "$W/ss_bad" "$FR"
+    ne "an unknown sequencing system is refused" 0 "$RC"
+    # a custom profile: the built-in one, from a file
+    "$prog" --dumpprofile HiSeq2500L125R1 > "$W/ss_p1.txt"
+    "$prog" --dumpprofile HiSeq2500L125R2 | gzip -c > "$W/ss_p2.txt.gz"
+    run ss-custom "$prog" -1 "$W/ss_p1.txt" -2 "$W/ss_p2.txt.gz" -p -l 75 --seed 11 -o "$W/ss_custom" "$FR"
+    eq "-1/-2 profiles (plain or gzipped) give the same reads as the built-in ones" \
+       "$(c_md5 "$W/ss_pe11.fq") $(c_md5 "$W/ss_pe12.fq")" "$(c_md5 "$W/ss_custom1.fq") $(c_md5 "$W/ss_custom2.fq")"
+
+    # --- N masking ----------------------------------------------------------
+    printf '>withN\nACGTACGTACGTNACGTACGTACGTACGTACGTACGT\n>noN\nACGTACGTACGTAACGTACGTACGTACGTACGTACGT\n' > "$W/ss_n.fa"
+    run ss-n1 "$prog" -amp -l 30 --seed 1 -o "$W/ss_n1" "$W/ss_n.fa"
+    eq "a template holding an N is dropped, as art_illumina -nf 1 does" "@noN-1" "$(awk 'NR%4==1' "$W/ss_n1.fq" | tr '\n' ' ' | sed 's/ $//')"
+    run ss-n0 "$prog" -amp -l 30 -nf 0 --noindel --seed 1 -o "$W/ss_n0" "$W/ss_n.fa"
+    eq "-nf 0 keeps it, the N scored 1" '"' "$(awk 'NR==4' "$W/ss_n0.fq" | cut -c13)"
+
+    # --- -amp: adptSim's amplicons ----------------------------------------
+    if [ -x "$SRCDIR/adptSim" ]; then
+	"$SRCDIR/adptSim" --seed 21 -l 75 -artp "$W/ss_ampp.fa" "$FR" 2>/dev/null
+	"$SRCDIR/adptSim" --seed 21 -l 75 -arts "$W/ss_amps.fa" "$FR" 2>/dev/null
+	run ss-ampp "$prog" -amp -ss HS25 -p -l 75 --seed 11 -o "$W/ss_ampp" "$W/ss_ampp.fa"
+	run ss-fragp "$prog" -ss HS25 -p -l 75 --adptseed 21 --seed 11 -o "$W/ss_fragp" "$FR"
+	eq "-amp on adptSim -artp amplicons = fragments + adapters with the same seeds (pe)" \
+	   "$(c_md5 "$W/ss_ampp1.fq") $(c_md5 "$W/ss_ampp2.fq")" "$(c_md5 "$W/ss_fragp1.fq") $(c_md5 "$W/ss_fragp2.fq")"
+	run ss-amps "$prog" -amp -ss HS25 -l 75 --seed 11 -o "$W/ss_amps" "$W/ss_amps.fa"
+	run ss-frags "$prog" -ss HS25 -l 75 --adptseed 21 --seed 11 -o "$W/ss_frags" "$FR"
+	eq "-amp on adptSim -arts amplicons = fragments + adapters with the same seeds (se)" \
+	   "$(c_md5 "$W/ss_amps.fq")" "$(c_md5 "$W/ss_frags.fq")"
+    else
+	skip "seqSim -amp against adptSim" "adptSim is not built"
+    fi
+
+    # --- the same reads as art_illumina -----------------------------------
+    local art="$GARGDIR/art_src_MountRainier/art_illumina"
+    if [ -x "$art" ] && [ -s "$W/ss_ampp.fa" ]; then
+	local opts label
+	for opts in "-p|" "-p|-ir 0 -dr 0 -ir2 0 -dr2 0" "-p|-qs -6 -qs2 4" "-p|-c 3" "|" "|-qs 5" "|-c 2"; do
+	    local P="${opts%%|*}" X="${opts#*|}" AMP="$W/ss_ampp.fa" sfx="1.fq"
+	    [ -z "$P" ] && { AMP="$W/ss_amps.fa"; sfx=".fq"; }
+	    local C="-c 1"; case "$X" in *-c*) C="";; esac
+	    "$art" -ss HS25 -amp -na $P -l 75 $C $X -rs 77 -i "$AMP" -o "$W/ss_art" >/dev/null 2>&1
+	    "$prog" -q -amp -ss HS25 $P -l 75 $C $X --seed 77 -o "$W/ss_vsart" "$AMP" 2>/dev/null
+	    label="$([ -n "$P" ] && echo paired-end || echo single-end)${X:+, $X}"
+	    if [ -n "$P" ]; then
+		eq "the same reads as art_illumina -rs, $label" \
+		   "$(c_md5 "$W/ss_art1.fq") $(c_md5 "$W/ss_art2.fq")" "$(c_md5 "$W/ss_vsart1.fq") $(c_md5 "$W/ss_vsart2.fq")"
+	    else
+		eq "the same reads as art_illumina -rs, $label" "$(c_md5 "$W/ss_art.fq")" "$(c_md5 "$W/ss_vsart.fq")"
+	    fi
+	done
+    else
+	skip "seqSim against art_illumina" "art_illumina or adptSim is not built"
+    fi
+}
+
+#####################################################################
+# seqSim on aarch64: cross-compiled, run under qemu, same reads
+#####################################################################
+
+test_seqSim_aarch64() {
+    group "seqSim on aarch64 (qemu)"
+    local prog="$SRCDIR/seqSim" cxx="${AARCH64_CXX:-aarch64-linux-gnu-g++}"
+    [ -x "$prog" ] || { skip "seqSim on aarch64" "seqSim is not built"; return; }
+    if ! command -v "$cxx" >/dev/null 2>&1 || ! command -v qemu-aarch64 >/dev/null 2>&1; then
+	skip "seqSim on aarch64" "needs $cxx and qemu-aarch64"
+	return
+    fi
+    if ! "$cxx" -std=c++11 -O2 -ffp-contract=off -static -o "$W/seqSim.aarch64" \
+	    "$SRCDIR/seqSim.cpp" "$SRCDIR/seqSimProfiles.cpp" -pthread -lz >"$W/ss-arm.err" 2>&1; then
+	skip "seqSim on aarch64" "cross-compiling failed (static zlib for aarch64 missing?)"
+	return
+    fi
+    pass "seqSim cross-compiles statically for aarch64"
+    ensure_ss_fragments
+    local FR="$W/ss_frag.fa"
+    "$prog" -q -ss HS25 -p -l 100 --seed 31 -gzl 3 -o "$W/ss_x86" "$FR.gz"
+    qemu-aarch64 "$W/seqSim.aarch64" -q -ss HS25 -p -l 100 --seed 31 -gzl 3 -t 2 -o "$W/ss_arm" "$FR.gz"
+    ok "it runs under qemu-aarch64" "$?"
+    eq "aarch64 writes the same paired-end reads, byte for byte" \
+       "$(md5sum < "$W/ss_x861.fq.gz") $(md5sum < "$W/ss_x862.fq.gz")" \
+       "$(md5sum < "$W/ss_arm1.fq.gz") $(md5sum < "$W/ss_arm2.fq.gz")"
+    "$prog" -q -ss MSv3 -l 250 -qs -5 --seed 32 -o "$W/ss_x86se" "$FR"
+    qemu-aarch64 "$W/seqSim.aarch64" -q -ss MSv3 -l 250 -qs -5 --seed 32 -o "$W/ss_armse" "$FR"
+    eq "and the same single-end reads" "$(c_md5 "$W/ss_x86se.fq")" "$(c_md5 "$W/ss_armse.fq")"
+}
+
+#####################################################################
 # pipeline: the three tools chained the way gargammel.pl chains them
 #####################################################################
 
@@ -1185,12 +1474,17 @@ test_gargammel() {
     run garg-help perl "$prog" --help
     ne "--help prints something" "" "$(cat "$W/garg-help.out" "$W/garg-help.err")"
 
-    # the wrapper checks every executable it drives up front, so without ART
-    # even --mock refuses to start
-    if [ ! -x "$GARGDIR/art_src_MountRainier/art_illumina" ]; then
-	skip "the gargammel.pl pipeline" "art_illumina is not built, run 'make'"
+    # the wrapper checks every executable it drives up front, so without
+    # either ART or seqSim even --mock refuses to start.  It uses ART (after
+    # adptSim) when art_illumina is built, seqSim otherwise.
+    local HAVEART="" HAVESS="" DEFSIM
+    [ -x "$GARGDIR/art_src_MountRainier/art_illumina" ] && HAVEART=1
+    [ -x "$SRCDIR/seqSim" ] && HAVESS=1
+    if [ -z "$HAVEART" ] && [ -z "$HAVESS" ]; then
+	skip "the gargammel.pl pipeline" "neither art_illumina nor seqSim is built, run 'make'"
 	return
     fi
+    if [ -n "$HAVEART" ]; then DEFSIM=art; else DEFSIM=seqsim; fi
 
     # the input directory the wrapper expects
     local IN="$W/inputfolder"
@@ -1215,10 +1509,18 @@ test_gargammel() {
     else
 	fail "--mock reports the deamSim command"
     fi
-    if grep -q 'adptSim' "$W/garg-mock.out" "$W/garg-mock.err"; then
-	pass "--mock reports the adptSim command"
+    if [ $DEFSIM = art ]; then
+	if grep -q 'adptSim' "$W/garg-mock.out" "$W/garg-mock.err"; then
+	    pass "--mock reports the adptSim command"
+	else
+	    fail "--mock reports the adptSim command"
+	fi
     else
-	fail "--mock reports the adptSim command"
+	if grep -q 'seqSim' "$W/garg-mock.out" "$W/garg-mock.err"; then
+	    pass "--mock reports the seqSim command (art_illumina is not built)"
+	else
+	    fail "--mock reports the seqSim command (art_illumina is not built)"
+	fi
     fi
     if [ ! -s "$W/mockout_s1.fq.gz" ] && [ ! -s "$W/mockout.fq.gz" ]; then
 	pass "--mock writes no reads"
@@ -1335,8 +1637,10 @@ test_gargammel() {
     fi
 
     # the amplicons go to art gzipped as well, written that way by adptSim
-    # rather than compressed afterwards
-    if is_gzip "$W/seed1_a.fa.gz"; then
+    # rather than compressed afterwards (seqSim writes no amplicon file)
+    if [ $DEFSIM = seqsim ]; then
+	skip "the amplicons are written gzipped" "seqSim is the default here"
+    elif is_gzip "$W/seed1_a.fa.gz"; then
 	pass "the amplicons are written as a valid gzip stream"
     else
 	fail "the amplicons are written as a valid gzip stream" "no $W/seed1_a.fa.gz"
@@ -1376,6 +1680,63 @@ test_gargammel() {
 	   "$(gzip -cd "$W/noind_s1.fq.gz" | awk 'NR%4==2{print length($0)}' | sort -u | tr '\n' ',')"
     else
 	fail "--noindel changes the reads" "no fastq in $W"
+    fi
+
+    # --- --sim seqsim -----------------------------------------------------
+    if [ -z "$HAVESS" ]; then
+	skip "gargammel.pl --sim seqsim" "seqSim is not built"
+	return
+    fi
+    run garg-sim-mock perl "$prog" --mock --sim seqsim $SEEDARGS --seed 31337 -o "$W/simmock" "$IN"
+    ok "--sim seqsim --mock runs" "$RC" "$(lasterr garg-sim-mock)"
+    if grep -q 'src/seqSim ' "$W/garg-sim-mock.err" && ! grep -q 'adptSim\|art_illumina' "$W/garg-sim-mock.err"; then
+	pass "--sim seqsim runs seqSim instead of adptSim and art_illumina"
+    else
+	fail "--sim seqsim runs seqSim instead of adptSim and art_illumina"
+    fi
+    run garg-sim-bad perl "$prog" --mock --sim foo $SEEDARGS -o "$W/simbad" "$IN"
+    ne "an unknown --sim is refused" 0 "$RC"
+
+    run garg-ss1 perl "$prog" --sim seqsim $SEEDARGS --seed 31337 -o "$W/ss1" "$IN"
+    ok "a paired-end simulation with --sim seqsim runs" "$RC" "$(lasterr garg-ss1)"
+    if [ -s "$W/ss1_s1.fq.gz" ] && [ -s "$W/ss1_s2.fq.gz" ] && is_gzip "$W/ss1_s1.fq.gz"; then
+	pass "--sim seqsim writes both mates, gzipped"
+	eq "--sim seqsim honors the read length" "60," \
+	   "$(gzip -cd "$W/ss1_s1.fq.gz" | awk 'NR%4==2{print length($0)}' | sort -n -u | tr '\n' ',')"
+	eq "--sim seqsim writes no amplicon file" "" "$(ls "$W"/ss1_a.fa.gz 2>/dev/null)"
+	run garg-ss2 perl "$prog" --sim seqsim $SEEDARGS --seed 31337 -o "$W/ss2" "$IN"
+	eq "--sim seqsim: the same seed reproduces the reads" \
+	   "$(gzip -cd "$W/ss1_s1.fq.gz" | md5sum) $(gzip -cd "$W/ss1_s2.fq.gz" | md5sum)" \
+	   "$(gzip -cd "$W/ss2_s1.fq.gz" | md5sum) $(gzip -cd "$W/ss2_s2.fq.gz" | md5sum)"
+	if [ -n "$HAVEART" ] && [ -s "$W/seed1_s1.fq.gz" ]; then
+	    eq "--sim seqsim and --sim art give the same reads for the same --seed" \
+	       "$(gzip -cd "$W/seed1_s1.fq.gz" | md5sum) $(gzip -cd "$W/seed1_s2.fq.gz" | md5sum)" \
+	       "$(gzip -cd "$W/ss1_s1.fq.gz" | md5sum) $(gzip -cd "$W/ss1_s2.fq.gz" | md5sum)"
+	fi
+    else
+	fail "--sim seqsim writes both mates, gzipped" "no fastq in $W"
+    fi
+
+    run garg-ssnoind perl "$prog" --sim seqsim $SEEDARGS --seed 31337 --noindel -o "$W/ssnoind" "$IN"
+    ok "--sim seqsim --noindel runs" "$RC" "$(lasterr garg-ssnoind)"
+    if grep 'src/seqSim' "$W/garg-ssnoind.err" | grep -q -- '-ir 0 -dr 0 -ir2 0 -dr2 0'; then
+	pass "--noindel zeroes the indel rates seqSim is given"
+    else
+	fail "--noindel zeroes the indel rates seqSim is given"
+    fi
+    if [ -n "$HAVEART" ] && [ -s "$W/noind_s1.fq.gz" ]; then
+	eq "--noindel: --sim seqsim and --sim art give the same reads" \
+	   "$(gzip -cd "$W/noind_s1.fq.gz" | md5sum)" "$(gzip -cd "$W/ssnoind_s1.fq.gz" | md5sum)"
+    fi
+
+    run garg-ssse perl "$prog" --sim seqsim --comp 0,0,1 -n 200 -l 40 -se -rl 60 --seed 99 -qs -3 -o "$W/ssse" "$IN"
+    ok "a single-end simulation with --sim seqsim runs" "$RC" "$(lasterr garg-ssse)"
+    eq "--sim seqsim -se produces one read per fragment" 200 \
+       "$( [ -s "$W/ssse_s.fq.gz" ] && echo $(( $(gzip -cd "$W/ssse_s.fq.gz" | wc -l) / 4 )) )"
+    if [ -n "$HAVEART" ]; then
+	run garg-artse perl "$prog" --sim art --comp 0,0,1 -n 200 -l 40 -se -rl 60 --seed 99 -qs -3 -o "$W/artse" "$IN"
+	eq "-se -qs: --sim seqsim and --sim art give the same reads" \
+	   "$(gzip -cd "$W/artse_s.fq.gz" 2>/dev/null | md5sum)" "$(gzip -cd "$W/ssse_s.fq.gz" 2>/dev/null | md5sum)"
     fi
 }
 
