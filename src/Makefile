@@ -16,10 +16,40 @@ ifdef STATIC
 LDFLAGS  += -static
 endif
 
-BINARIES = fragSim deamSim adptSim fasta2fastas damage_patterns2prof mapDamage2prof
+BINARIES = fragSim deamSim adptSim fasta2fastas damage_patterns2prof mapDamage2prof seqSim
 
 
 all: $(BINARIES)
+
+# seqSim needs a C++11 compiler and zlib, nothing else: no libgab, no
+# bamtools, no GSL.  "make -C src seqSim" builds it on its own, and
+# "make -C src seqSim STATIC=1" a static binary.  To cross-compile, pass the
+# compiler, e.g. "make -C src seqSim CXX=aarch64-linux-gnu-g++ STATIC=1" (after
+# a "make -C src clean-seqSim" if objects for another architecture are there).
+# -ffp-contract=off keeps the floating point identical on every architecture.
+SEQSIM_CXXFLAGS = -std=c++11 -O3 -Wall -ffp-contract=off
+SEQSIM_LDFLAGS  = -pthread -lz
+ifdef STATIC
+SEQSIM_LDFLAGS += -static
+endif
+
+seqSim.o:	seqSim.cpp seqSimProfiles.h
+	${CXX} ${SEQSIM_CXXFLAGS} -c seqSim.cpp
+
+seqSimProfiles.o:	seqSimProfiles.cpp seqSimProfiles.h
+	${CXX} ${SEQSIM_CXXFLAGS} -c seqSimProfiles.cpp
+
+seqSim:	seqSim.o seqSimProfiles.o
+	${CXX} -o $@ $^ $(SEQSIM_LDFLAGS)
+
+# seqSimProfiles.cpp is generated from the profiles in seqsim_profiles/ and
+# kept in the repository, so that building needs no perl; regenerate it with
+# "make -C src profiles" after changing a profile.
+profiles:
+	perl seqsim_profiles/embed_profiles.pl > seqSimProfiles.cpp.tmp && mv seqSimProfiles.cpp.tmp seqSimProfiles.cpp
+
+clean-seqSim:
+	rm -f seqSim.o seqSimProfiles.o seqSim
 
 # The objects are reused, but the binaries have to be relinked, and they are
 # already up to date with respect to them after an ordinary build.
@@ -63,8 +93,8 @@ fasta2fastas.o:	fasta2fastas.cpp
 fasta2fastas:	fasta2fastas.o 
 	${CXX} -o $@ $^ $(LDLIBS) $(LDFLAGS)
 
-clean :
+clean : clean-seqSim
 	rm -f fragSim.o fragSim deamSim.o deamSim damage_patterns2prof.o damage_patterns2prof mapDamage2prof.o mapDamage2prof adptSim.o adptSim fasta2fastas.o fasta2fastas
 
-.PHONY: all static clean
+.PHONY: all static clean clean-seqSim profiles
 

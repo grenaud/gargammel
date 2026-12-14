@@ -1,0 +1,27 @@
+/*
+ * seqSimProfiles.h -- the ART Illumina quality profiles embedded in seqSim.
+ *
+ * The data (src/seqSimProfiles.cpp, generated from the .txt files in src/seqsim_profiles/
+ * by src/seqsim_profiles/embed_profiles.pl) are the empirical quality-score
+ * profiles of ART (art_illumina, MountRainier 2016-06-05), Copyright (c)
+ * 2008-2016 Weichun Huang, distributed under the GNU GPL version 3.
+ *
+ * Huang W, Li L, Myers JR, Marth GT. "ART: a next-generation sequencing read
+ * simulator." Bioinformatics 28.4 (2012): 593-594.
+ */
+#ifndef SEQSIMPROFILES_H
+#define SEQSIMPROFILES_H
+
+#include <cstddef>
+
+struct SeqSimEmbeddedProfile {
+    const char*          name;     // file name in src/seqsim_profiles/, without .txt
+    const unsigned char* zdata;    // zlib (RFC 1950) compressed text
+    size_t               zsize;    // compressed size
+    size_t               rawsize;  // size once decompressed
+};
+
+extern const SeqSimEmbeddedProfile seqSimEmbeddedProfiles[];
+extern const int seqSimNumEmbeddedProfiles;
+
+#endif
