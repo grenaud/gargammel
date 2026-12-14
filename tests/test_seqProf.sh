@@ -150,6 +150,17 @@ eq "trusted bp after clipping to the contig" "110" "$(grep -o '[0-9]* bp after m
 eq "region mode: cycle 1 has only the trusted base" "10" "$(awk -F'\t' '$1=="." && $2==0 {print $3; exit}' "$W/eR1.txt")"
 eq "region mode: cycle 6 borrows from the nearest cycle with data" "14" "$(awk -F'\t' '$1=="." && $2==5 {print $3; exit}' "$W/eR1.txt")"
 grep -q "had no quality data" "$W/e.log" && pass "warns about cycles without data" || fail "warns about cycles without data"
+# reads on the first and the last 10 bases of chr1, BED on the first and last 5
+{ echo "$HDR"
+  sam first 0  chr1 1    60 10M "${R1:0:10}"    "$QI"
+  sam last  16 chr1 1991 60 10M "${R1:1990:10}" "$QR"
+} > "$W/ends.sam"
+samtools view -b -o "$W/ends.bam" "$W/ends.sam" 2>/dev/null
+printf 'chr1\t0\t5\nchr1\t1995\t2000\n' > "$W/ends2.bed"
+"$SP" -r "$W/ref.fa" -b "$W/ends2.bed" -o "$W/e2" "$W/ends.bam" 2> "$W/e2.log"
+eq "reads at both contig ends: 10 trusted bases compared" 10 "$(awk -F'\t' '$1=="CYCLE"{s+=$6} END{print s}' "$W/e2.stats.tsv")"
+# forward read: SEQ 0-4 = cycles 1-5; reverse read: SEQ 5-9 = cycles 5-1
+eq "  ... all at cycles 1-5" "2 2 2 2 2 0 0 0 0 0" "$(awk -F'\t' '$1=="CYCLE"{printf "%s%s", (n++?" ":""), $6}' "$W/e2.stats.tsv")"
 
 #########################################################################
 group "empty BED"
