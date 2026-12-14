@@ -1010,6 +1010,11 @@ int main(int argc, char *argv[]){
             else if(!P.fasta.has(it->first)) cerr<<"Warning: trusted contig "<<it->first<<" is not in the reference FASTA, its reads cannot be used"<<endl;
         }
         if(missing) cerr<<"Warning: "<<missing<<" contig(s) of the BED file are absent from the BAM header(s)"<<endl;
+        // what is left once clipped to the contigs of the BAM files
+        bedBp=0;
+        for(map<string,IntervalList>::const_iterator it=P.bed.begin();it!=P.bed.end();++it)
+            if(P.contigId.count(it->first))
+                for(size_t k=0;k<it->second.size();k++) bedBp+=it->second[k].second-it->second[k].first;
     }
     bool checkSorted=(opt.mask || opt.maxDepth>0);
     if(inputs.size()>1 && !sameDict)
@@ -1052,7 +1057,7 @@ int main(int argc, char *argv[]){
     vector<string> warnings;
     cerr<<"seqProf summary"<<endl;
     cerr<<"  input files:                 "<<opt.bamFiles.size()<<endl;
-    cerr<<"  trusted regions:             "<<bedLines<<" BED lines, "<<bedBp<<" bp after merging"<<endl;
+    cerr<<"  trusted regions:             "<<bedLines<<" BED lines, "<<bedBp<<" bp after merging and clipping to the contigs"<<endl;
     cerr<<"  records read:                "<<C.records<<endl;
     cerr<<"  reads passing the filters:   "<<C.accepted<<endl;
     cerr<<"  reads skipped:"<<endl;
