@@ -5,7 +5,19 @@ OS := $(shell uname)
 export BAMTOOLSLIB = $(realpath ./bamtools/build/src)
 
 
-all: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas art_src_MountRainier/art_illumina_src/art_illumina.o
+all: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim art_src_MountRainier/art_illumina_src/art_illumina.o
+
+# Everything but ART: gargammel.pl then runs seqSim for the adapters and the
+# sequencing (--sim seqsim), and nothing is fetched from Dropbox.
+noart: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim
+
+# ART alone (downloaded, patched and built), for gargammel.pl --sim art
+art: art_src_MountRainier/art_illumina_src/art_illumina.o
+
+# seqSim needs only a C++11 compiler and zlib, so it is built on its own,
+# without libgab or bamtools
+src/seqSim: src/seqSim.cpp src/seqSimProfiles.cpp src/seqSimProfiles.h
+	make -C src seqSim
 
 src/fragSim: libgab/libgab.a bamtools/lib/libbamtools.so
 	make -C src
@@ -76,7 +88,7 @@ static: all
 	cd art_src_MountRainier/ && $(MAKE) art_illumina LDFLAGS="-static"
 	@echo ""
 	@echo "Static binaries:"
-	@for b in src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof art_src_MountRainier/art_illumina; do \
+	@for b in src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof src/seqSim art_src_MountRainier/art_illumina; do \
 		if file $$b 2>/dev/null | grep -q 'statically linked'; then echo "  ok      $$b"; else echo "  DYNAMIC $$b"; fi; \
 	done
 
@@ -97,4 +109,4 @@ test: all
 	bash tests/run_tests.sh $(TESTARGS)
 
 
-.PHONY: all static test
+.PHONY: all noart art static test
