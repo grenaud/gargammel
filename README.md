@@ -574,6 +574,230 @@ gapped alignments will give you one — pass it to art_illumina directly with
     Bioinformatics 28.4 (2012): 593-594.
 
 
+Building a sequencing-error profile from your own data:
+-------------------------------------------------------------------------------------
+
+The read simulator draws its base qualities from an Illumina profile and
+turns each quality q into a substitution with probability 10^(-q/10). The
+profiles that come with ART (`-ss HS25`, `MSv3`, ...) were measured on
+instruments and chemistries from 2010-2016. `src/seqProf` builds a profile
+from your own sequencing run, in ART's file format, so you can simulate reads
+that look like the ones your instrument produces:
+
+    src/seqProf -r reference.fa -b trusted.bed -o myrun sample.bam [more.bam ...]
+
+It reads coordinate-sorted BAM files in a single pass (no index needed) and
+writes:
+
+  * `myrunR1.txt`, and `myrunR2.txt` for paired-end data: the profiles, which
+    art_illumina reads with `-1 myrunR1.txt -2 myrunR2.txt`. They have the
+    same content as what ART's own `art_profiler_illumina` would derive from
+    the FASTQ files: for every cycle, the distribution of the quality scores
+    over all bases (the `.` rows, which ART uses by default) and for each
+    called base (the `A`, `T`, `G`, `C` rows, used with `art_illumina -sp`).
+  * `myrun.stats.tsv`: for every cycle, the mean quality, the substitution
+    rate and the count of each of the 12 substitution types, insertions and
+    deletions; and for every reported quality, the error rate observed.
+  * a summary on stderr: reads used and skipped (and why), bases examined,
+    substitution rate by type, insertion and deletion rates, mean quality
+    along the read, how well the qualities predict the errors, warnings, and
+    the art_illumina command line to use, with the `-ir`/`-dr`/`-ir2`/`-dr2`
+    values that reproduce the indel rates seen in the data.
+
+Unlike `art_profiler_illumina`, seqProf knows where each read comes from, so
+it can count real errors: reads aligned to the reverse strand are turned back
+into the order the sequencer read them (cycle 1 is the first base sequenced),
+first and second reads are profiled apart (flags 0x40/0x80; single-end data
+gives only `R1`), and inside the trusted regions every difference from the
+reference is taken as a sequencing error (soft-clipped bases are never
+counted as errors). The profile itself holds only qualities, which is all
+ART's format can hold: ART draws its substitutions from them, with the three
+other bases equally likely, and places its indels uniformly along the read.
+The substitution types, their position dependence and the indel rates seen in
+your data are reported, but ART cannot reproduce more than that.
+
+Options worth knowing about (`src/seqProf --help` lists them all):
+
+  * `--qual-from overlap|all|region`: where the quality distributions come
+    from. The default, `overlap`, takes every cycle of the reads that pass the
+    filters and have at least one aligned base in a trusted region: the same
+    reads the errors come from, but whole, so that every cycle is represented
+    by the same reads. `all` takes every read that passes the filters,
+    unmapped ones included, which is the closest to `art_profiler_illumina`
+    and gives the most data; `region` takes only the bases aligned in trusted
+    regions, which leaves the read ends under-represented near region
+    boundaries.
+  * `--len N`: reads of other lengths are left out, and the profile is built
+    for the most common length by default (the summary says how many were
+    dropped). Hard-clipped reads are kept, without their clipped cycles.
+  * `--mapq` (default 30), `--max-mm` (default 0.1: drop reads whose
+    mismatches and indels exceed 10% of their aligned bases, probably
+    misplaced), `--keep-dups`, `--keep-qcfail`. Secondary and supplementary
+    alignments are never used.
+  * The variation mask: a trusted site covered by at least `--mask-depth`
+    reads (10) where one non-reference allele (a base, a deletion or an
+    insertion) is carried by at least `--mask-frac` (0.2) of the reads and at
+    least `--mask-alt` (3) of them is left out entirely. This removes the few
+    true variants, paralog differences and reference errors that slip into the
+    trusted regions; requiring three reads with the same allele keeps
+    sequencing errors themselves from being masked. Below 10x it does nothing,
+    so for low coverage the regions must be clean to start with.
+    `--max-depth` leaves out sites with suspiciously high coverage (collapsed
+    repeats).
+  * `--recal`: by default the profile keeps the qualities the sequencer
+    reported, so the simulated reads have the same quality strings as yours,
+    and ART's error rate is what those qualities claim. If they are not
+    calibrated (the summary compares the predicted and observed rates, and
+    the empirical quality of each reported value), `--recal` writes, for each
+    cycle, the quality matching the error rate actually observed, so that ART
+    reproduces your error rate instead. Values the data do not contradict are
+    left alone.
+  * `--no-damage`: leaves C>T and G>A out of the error counts (see the
+    caveats).
+
+Everything is deterministic: there is no random sampling, and the same input
+gives the same output.
+
+**Where do trusted regions come from?** The principle is to count errors only
+where the sample is known to match the reference, so that every difference is
+a sequencing error, and where reads are placed unambiguously. In rough order
+of preference:
+
+  * **PhiX174** spike-in. Most Illumina runs carry 1-5% PhiX (5,386 bp,
+    NC_001422.1): haploid, clonal, and the classic control for this. Map the
+    reads to your reference plus PhiX and give a BED covering the whole PhiX
+    contig. Caveats: PhiX is GC-balanced but short, so with low spike-in you
+    may have few reads, and its library was prepared differently from yours
+    (no ancient DNA damage, a different insert size distribution); make sure
+    the PhiX reads were not removed by the demultiplexing pipeline.
+  * Other **clonal, haploid controls**: lambda phage (48.5 kb, used as a
+    methylation control), E. coli or another bacterial isolate sequenced on
+    the same run, or any haploid clonal genome whose exact sequence you have
+    (assemble it from the same reads if needed). The whole genome is trusted,
+    minus its repeats (rRNA operons, IS elements).
+  * **Male chrX outside the pseudoautosomal regions** in a male human sample:
+    one copy, so no heterozygous sites. Intersect it with a mappability track
+    (Umap/Bismap k-mer uniqueness, https://bismap.hoffmanlab.org/, or GEM
+    mappability for your read length), and remove segmental duplications
+    (UCSC "genomicSuperDups"), the X-transposed region shared with chrY, and
+    repeats if you want to be strict (UCSC RepeatMasker, simple repeats).
+    Population variants (below) still matter for hemizygous sites, where the
+    alternative allele is carried by every read; the mask removes them at
+    10x or more.
+  * **Mitochondrial DNA** is haploid and deeply covered, but heteroplasmy,
+    nuclear copies (NUMTs) that attract reads, and its very high copy number
+    (a different coverage regime, different library behavior) make it a
+    second choice; mask known NUMT-like sequence and rely on the variation
+    mask for heteroplasmies.
+  * **Population panels**: regions where 1000 Genomes or gnomAD report no
+    variant, intersected with high mappability. Useful for autosomes, but
+    absence from a panel only means the variant is rare: private variants of
+    your sample remain, which the mask must catch.
+  * **Genome in a Bottle** reference samples (HG001-HG007): if you sequenced
+    one of them, its benchmark regions minus its benchmark variants are
+    confidently homozygous-reference, the best possible trusted set for a
+    human sample.
+  * **Ultra-conserved elements** (481 regions of at least 200 bp identical in
+    human, mouse and rat, Bejerano et al. 2004): very rarely variable, but
+    they add up to little more than 100 kb, so they give little data.
+
+For human autosomes, heterozygous sites are the main contamination: at about
+one per 1,000-1,500 bp in most humans, half the reads carry the other allele
+there, which adds some 3-5 x 10^-4 mismatches per base, the same order as the
+error rate of a good run. With enough coverage the mask removes them; at low
+coverage, exclude the sample's own variant calls and a population panel.
+
+`src/makeTrustedBed.py` combines such tracks into a trusted-region BED: the
+intersection of the `--include` tracks minus the `--exclude` tracks and the
+`--exclude-vcf` variants, each excluded feature padded by `--pad` bases (a few
+bases around indels guard against alignment ambiguity), without pieces shorter
+than `--min-len`. It uses bedtools when it is installed and the same
+operations in pure Python otherwise (no dependency beyond Python 3). For
+example, for chrX of a male sample (no data is downloaded, get the tracks
+from the sites above; check that the contig names agree, chrX vs X):
+
+    src/makeTrustedBed.py --contigs chrX \
+        --include k100.umap.bed.gz \
+        --exclude chrX_PAR_and_XTR.bed --exclude genomicSuperDups.bed.gz \
+        --exclude rmsk.bed.gz --exclude-vcf gnomad.chrX.sites.vcf.gz \
+        --pad 5 --min-len 200 -o trusted_chrX.bed
+    src/seqProf -r hg38.fa -b trusted_chrX.bed -o myrun sample.bam
+
+Genome-wide VCF panels are large: with the pure-Python code, restrict them to
+the contigs you need with `--contigs`, or install bedtools.
+
+To simulate with the result, give the profiles to art_illumina with the
+values seqProf printed, e.g.:
+
+    art_src_MountRainier/art_illumina -1 myrunR1.txt -2 myrunR2.txt \
+        -ir 9e-05 -dr 0.00011 -ir2 0.00015 -dr2 0.00023 -p -l 150 ...
+
+gargammel.pl itself only offers the built-in profiles (`-ss`); to use yours
+in a gargammel simulation, run its last step yourself: gargammel.pl prints
+each command it runs, and in the art_illumina one, `-ss [system]` is replaced
+by `-1 myrunR1.txt -2 myrunR2.txt` (`-1` alone for single-end reads). The
+profiles are as long as your reads: ART can simulate reads up to that length.
+The indel rates seqProf suggests are for gargammel's art_illumina, whose indel
+table is corrected (see "Sequencing indels" above); ART 2.5.8 as distributed
+would produce far fewer indels with the same values.
+
+**How it was validated.** Reads simulated by art_illumina with a built-in
+profile come with their true alignments, so seqProf can be checked in a
+closed loop: profile the simulated reads, simulate again with the learned
+profile, and compare. On a 2 Mb synthetic genome at 30x (HiSeq 2500 2x150,
+HiSeq 2000 2x100, MiSeq v3 2x250, HiSeq X 2x150, MiniSeq and HiSeq 2500
+single-end), the learned profiles differ from ART's built-in ones only by
+sampling noise (mean per-cycle difference in mean quality 0.004-0.019, total
+variation distance 0.0003-0.004 per cycle), and the reads simulated with them
+match the originals as closely as two runs with the built-in profile match
+each other: same mean quality along the read, substitution rates within
+1%, per-cycle error rates with no more outliers than between replicates, and
+insertion and deletion rates within their counting noise. Realigning with bwa
+mem gives the same profile and substitution rates (indels about 4% fewer,
+from clipping near read ends). `tests/test_seqProf.sh` runs a small version of
+this loop along with hand-made alignments covering the edge cases.
+
+**Caveats.**
+
+  * Ancient DNA: deamination adds C>T at the 5' ends of reads (and G>A at the
+    3' ends of double-stranded libraries), which the error counts would
+    absorb; the summary warns when it sees that pattern. The profile itself
+    only holds qualities, so this matters for `--recal` and for the reported
+    rates. `--no-damage` leaves C>T and G>A out altogether, which also leaves
+    out genuine C>T and G>A sequencing errors (about a sixth of them if
+    errors were uniform), so the rates are slightly underestimated. Better:
+    profile a modern library or the PhiX spike-in from the same run. Note also
+    that ancient DNA reads are often adapter-trimmed and merged: only the
+    reads of the profile length are used, so a profile from such data rests on
+    the few untrimmed reads. Profile the raw, unmerged reads instead.
+  * Library preparation adds errors that look like sequencing errors: PCR
+    misincorporations, oxidative damage (8-oxoG, G>T on the first read with
+    C>A on the second), end-repair artifacts. They end up in the error rates;
+    the per-read and per-type columns of the stats file show such
+    asymmetries, but ART cannot reproduce them.
+  * Aligner bias: reads with many errors map worse or not at all, and aligners
+    clip mismatches near read ends, so error rates from alignments tend to be
+    underestimated, more so at the read ends and for indels; MAPQ and
+    `--max-mm` filters add to this. Prefer a simple, well-mapped trusted
+    reference, and keep the filters loose.
+  * Overlapping mates of short inserts read the same bases twice; a PCR error
+    is then counted once per mate.
+  * ART's model has no sequence context: no homopolymer indels, no
+    GGC-motif errors, no dependence between neighboring qualities (each cycle
+    is drawn independently, so runs of low quality within a read are not
+    reproduced), and substitution types are equally likely. Two quirks of ART
+    itself show up when comparing profiles: with `-sp`, it draws the
+    qualities of T bases from the G rows; and it cannot resolve a quality
+    holding less than one millionth of a cycle's bases, which in its own HiSeq
+    2500 150 bp R1 profile turns cycle 101's Q38 into Q41. seqProf merges
+    such rare values into the quality below them, so its profiles are not
+    affected.
+  * The profile is only as good as the trusted regions: too few reads give
+    noisy distributions (the summary warns below 10,000 reads), and a high
+    fraction of masked sites or of reads dropped for too many mismatches
+    means the regions or the mapping should be checked.
+
+
 Specifying damage/deamination:
 -------------------------------------------------------------------------------------
 
