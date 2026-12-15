@@ -10,14 +10,27 @@ Unreleased
 * It needs only a C++11 compiler and zlib, and nothing is downloaded. The ART profiles are embedded in the binary from `src/seqsim_profiles/`. It builds statically and for aarch64. A cross-compiled static binary writes the same reads under qemu.
 * 2.5 to 3.3 times faster than adptSim plus art_illumina on one core, because there is no amplicon file in between. Its read simulation alone is about twice as fast as art_illumina's. With `-t 4`, which compresses the output on several threads, it is 10 times faster.
 * seqSim is derived from ART (GPL-3, Copyright (c) 2008-2016 Weichun Huang). Please cite ART (Huang et al., Bioinformatics 2012) when you use it.
+* Where art_illumina stops with "the number of bases is not equal to the number of quality scores" (indels that leave an amplicon too short for the read, rarer than one read in a billion at the default rates), seqSim draws the indels again and reports it. A pair dropped for its Ns is dropped before that, as in art_illumina, so the two stay in step.
+* A truncated gzipped input is an error; an error after the output was opened says that the output is incomplete; `-o /dev/null` (or another device or FIFO) is written to as is; the build takes `CPPFLAGS`, `CXXFLAGS` and `LDFLAGS` from the environment.
+
+### seqProf: quality profiles from your own data
+* New program `src/seqProf`. From coordinate-sorted BAM files, the reference and a BED of trusted regions, it writes ART-format quality profiles (`[prefix]R1.txt`, `[prefix]R2.txt`) for art_illumina `-1`/`-2` and seqSim, per-cycle and per-quality statistics, and a summary with the substitution and indel rates and the matching `-ir`/`-dr` values. Reverse reads are put back in sequencing order, first and second reads are profiled apart, and likely variants in the trusted regions are masked. `--recal` rewrites qualities the observed errors contradict.
+* New script `src/makeTrustedBed.py`: combines BED and VCF tracks (mappability, repeats, known variants...) into seqProf's trusted regions, with bedtools or in pure Python.
+* Checked in a closed loop: profiles learned from art_illumina reads match the profiles compiled into art_illumina up to sampling noise. For HS25 at 150bp these are `HiSeq2500L150R[12]filter.txt`; the `HiSeq2500L150R[12].txt` files next to them in ART's `Illumina_profiles/` are 1.0 and 1.9 quality units lower.
+* Robustness: reads longer than `--max-readlen` (10,000 bases with hard clips) are skipped and counted, the per-length statistics are bounded in memory, a stale `.fai` is detected and ignored, numeric options are parsed strictly, and with `--no-mask` unsorted input keeps the contigs it comes back to in memory (up to 1 GB).
+* `tests/test_seqProf.sh` (needs samtools).
 
 ### gargammel.pl: --sim seqsim|art
 * `--sim seqsim` runs seqSim on `_d.fa.gz` in place of adptSim and art_illumina, and writes no `_a.fa.gz`. `--sim art` keeps the current pipeline.
 * `art` remains the default whenever art_illumina is built. `seqsim` is the default only when seqSim is built and art_illumina is not.
 * For the same `--seed` both give the same reads, including with `--noindel`, `-qs`/`-qs2` and `-se`.
 
+### gargammel.pl: every -ss system, and your own profiles
+* `-ss` accepts all eleven systems of art_illumina and seqSim: GA1, HS10, HSXn, MinS (single-end only) and NS50 as well as GA2, HS20, HS25, HSXt, MSv1 and MSv3, with either `--sim`. The longest read length is the longest profile of the system, for single- and paired-end reads alike (GA2 and HS25 single-end reads were limited to 50bp and 125bp before, although art_illumina takes 75bp and 150bp). Without `-rl`, GA1 and MinS use their longest read length instead of the default 75bp.
+* `--profile-prefix PREFIX` uses `PREFIXR1.txt` (and `PREFIXR2.txt` for paired-end reads), such as seqProf writes, in place of a built-in profile, with either `--sim`.
+
 ### Build
-* `make` also builds seqSim. `make noart` builds everything except ART, and `make art` builds ART alone. `make static` also covers seqSim.
+* `make` also builds seqSim and seqProf. `make noart` builds everything except ART, and `make art` builds ART alone. `make static` also covers seqSim and seqProf, and `make static-noart` builds the static binaries without ART.
 
 ### gargammel.pl: bacterial contaminant files
 * A FASTA file in `bact/` that is not in `bact/list` receives no fragments. gargammel.pl now prints a warning naming it, instead of ignoring it silently.
