@@ -181,6 +181,28 @@ cp "$W/ref.fa" "$W/fai/ref.fa"; samtools faidx "$W/fai/ref.fa" 2>/dev/null
 printf '>chr3\nACGTACGT\n' >> "$W/fai/ref.fa"
 "$SP" -r "$W/fai/ref.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/fa" "$W/hand.bam" 2> "$W/fa.log"
 eq "a .fai missing a contig of the FASTA is ignored" 1 "$(grep -c 'does not match' "$W/fa.log")"
+# an empty contig between chr1 and chr2: samtools leaves it out of the index,
+# which still matches
+awk '/^>chr2/{print ">empty"} {print}' "$W/ref.fa" > "$W/fai/ref.fa"; rm -f "$W/fai/ref.fa.fai"
+samtools faidx "$W/fai/ref.fa" 2>/dev/null
+eq "  (samtools indexes chr1 and chr2 only)" "chr1 chr2" "$(cut -f1 "$W/fai/ref.fa.fai" | tr '\n' ' ' | sed 's/ $//')"
+"$SP" -r "$W/fai/ref.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/fe" "$W/hand.bam" 2> "$W/fe.log"
+eq "a .fai without the empty contigs of the FASTA is used silently, same profile" "0 $(cksum < "$W/hR1.txt")" \
+   "$(grep -c 'does not match' "$W/fe.log") $(cksum < "$W/feR1.txt")"
+# ... and an index that lists it, with length 0
+awk -F'\t' 'BEGIN{OFS="\t"} {print} $1=="chr1"{print "empty",0,$3+$2+int(($2+$4-1)/$4)+7,$4,$5}' "$W/fai/ref.fa.fai" > "$W/fai/e.fai"
+eq "  (the hand-made entry points after >empty)" "chr2" \
+   "$(tail -c +"$(awk -F'\t' '$1=="empty"{print $3+1}' "$W/fai/e.fai")" "$W/fai/ref.fa" | head -1 | tr -d '>')"
+cp "$W/fai/e.fai" "$W/fai/ref.fa.fai"
+"$SP" -r "$W/fai/ref.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/fe2" "$W/hand.bam" 2> "$W/fe2.log"
+eq "a .fai listing the empty contig with length 0 is used silently too" "0 $(cksum < "$W/hR1.txt")" \
+   "$(grep -c 'does not match' "$W/fe2.log") $(cksum < "$W/fe2R1.txt")"
+# the empty contig given a sequence after indexing: stale
+samtools faidx "$W/fai/ref.fa" 2>/dev/null
+awk '/^>chr2/{print ">empty"; print "ACGTACGTAC"} {print}' "$W/ref.fa" > "$W/fai/ref2.fa"
+cp "$W/fai/ref.fa.fai" "$W/fai/ref2.fa.fai"
+"$SP" -r "$W/fai/ref2.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/fe3" "$W/hand.bam" 2> "$W/fe3.log"
+eq "a .fai made when a contig was empty is stale once it has a sequence" 1 "$(grep -c 'does not match' "$W/fe3.log")"
 
 #########################################################################
 group "numeric options"

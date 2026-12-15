@@ -251,8 +251,12 @@ public:
                 ents.push_back(e);
             }
             fai.close();
-            if(!ents.empty() && faiMatches(ents,why)){
+            EmptyList empties;
+            if(!ents.empty() && faiMatches(ents,why,empties)){
                 for(size_t k=0;k<ents.size();k++) offsets[ents[k].name]=ents[k].off;
+                // the empty contigs samtools does not index, as a scan finds them
+                for(size_t k=0;k<empties.size();k++)
+                    if(offsets.find(empties[k].first)==offsets.end()) offsets[empties[k].first]=empties[k].second;
                 return true;
             }
             cerr<<"Warning: the index "<<fn<<".fai does not match "<<fn<<" ("<<(why.empty() ? string("no entry") : why)
@@ -294,12 +298,43 @@ public:
 private:
     struct FaiEntry { string name; uint64_t len, off, lineBases, lineWidth; };
 
+    // From pos, skips blank space and the headers of empty contigs, which
+    // samtools faidx leaves out of the index; returns where the next header
+    // that has a sequence starts (ch '>'), or where something else is (ch
+    // that character, EOF at the end of the file).  The empty contigs are
+    // added to *empties, with the offset after their header.
+    typedef vector< pair<string,uint64_t> > EmptyList;
+    static uint64_t skipToNextContig(ifstream & in, uint64_t pos, int & ch, EmptyList * empties=0){
+        for(;;){
+            in.clear(); in.seekg((streamoff)pos);
+            while((ch=in.get())!=EOF && (ch=='\n' || ch=='\r' || ch==' ' || ch=='\t')) pos++;
+            if(ch!='>') return pos;
+            uint64_t after=pos+1;          // past the header line
+            int c;
+            string name;
+            bool inName=true;
+            while((c=in.get())!=EOF && c!='\n'){
+                after++;
+                if(c==' ' || c=='\t' || c=='\r') inName=false;
+                if(inName) name.push_back((char)c);
+            }
+            if(c=='\n') after++;
+            uint64_t seqStart=after;
+            // what follows the header, after blank space
+            while((c=in.get())!=EOF && (c=='\n' || c=='\r' || c==' ' || c=='\t')) after++;
+            if(c!='>' && c!=EOF) return pos;  // a header with a sequence
+            if(empties) empties->push_back(make_pair(name,seqStart));
+            pos=after;                       // an empty contig: go on
+        }
+    }
+
     // A cheap check that a .fai describes this FASTA: taken in file order,
     // the line before each contig's offset is its header, its last base is
     // where the line lengths put it and ends a line, and what follows (after
-    // blank lines) is the header of the next contig, or the end of the file
-    // after the last one.  A few small reads per contig, whatever the genome.
-    bool faiMatches(vector<FaiEntry> ents, string & why) const {
+    // blank lines and the headers of empty contigs, which samtools does not
+    // index) is the header of the next contig, or the end of the file after
+    // the last one.  A few small reads per contig, whatever the genome.
+    bool faiMatches(vector<FaiEntry> ents, string & why, EmptyList & empties) const {
         ifstream in(file.c_str(), ios::in|ios::binary);
         in.seekg(0, ios::end);
         uint64_t fsize=(uint64_t)in.tellg();
@@ -335,22 +370,34 @@ private:
             }
             endPos[k]=end;
         }
+        // Empty contigs are left out of the rest of the check: one the index
+        // lists has been checked above (its header is where the index says)
+        // and is followed by another header or the end of the file; one it
+        // does not list (samtools leaves them out) is skipped over.
+        vector<size_t> full;
         for(size_t k=0;k<ents.size();k++){
-            in.clear(); in.seekg((streamoff)endPos[k]);
-            uint64_t pos=endPos[k];
+            if(ents[k].len>0){ full.push_back(k); continue; }
+            in.clear(); in.seekg((streamoff)ents[k].off);
             int ch;
-            while((ch=in.get())!=EOF && (ch=='\n' || ch=='\r' || ch==' ' || ch=='\t')) pos++;
-            if(k+1<ents.size()){
-                if(ch!='>' || pos!=hdrStart[k+1]){ why="something other than the header of "+ents[k+1].name+" follows "+ents[k].name; return false; }
+            while((ch=in.get())!=EOF && (ch=='\n' || ch=='\r' || ch==' ' || ch=='\t')) ;
+            if(ch!='>' && ch!=EOF){ why="the index has "+ents[k].name+" empty, but it has a sequence"; return false; }
+        }
+        int ch;
+        uint64_t pos=skipToNextContig(in, 0, ch, &empties);
+        if(full.empty()){
+            if(ch!=EOF){ why="the FASTA has a contig with a sequence, the index none"; return false; }
+            return true;
+        }
+        if(pos!=hdrStart[full[0]]){ why="the FASTA has a contig before "+ents[full[0]].name+", the first of the index"; return false; }
+        for(size_t i=0;i<full.size();i++){
+            size_t k=full[i];
+            pos=skipToNextContig(in, endPos[k], ch, &empties);
+            if(i+1<full.size()){
+                size_t n=full[i+1];
+                if(ch!='>' || pos!=hdrStart[n]){ why="something other than the header of "+ents[n].name+" follows "+ents[k].name; return false; }
             }else if(ch!=EOF){
                 why="the FASTA goes on after "+ents[k].name+", the last contig of the index"; return false;
             }
-        }
-        if(!ents.empty() && hdrStart[0]!=0){
-            in.clear(); in.seekg(0);
-            int ch; uint64_t pos=0;
-            while((ch=in.get())!=EOF && (ch=='\n' || ch=='\r' || ch==' ' || ch=='\t')) pos++;
-            if(pos!=hdrStart[0]){ why="the FASTA has a contig before "+ents[0].name+", the first of the index"; return false; }
         }
         return true;
     }
