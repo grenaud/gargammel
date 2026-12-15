@@ -4,6 +4,21 @@ gargammel release notes
 Unreleased
 -------------------------------------------------------------------------------------
 
+### seqSim: adapters and sequencing errors without ART
+* New program `src/seqSim`. It does what adptSim followed by art_illumina does: it adds the adapters to deamSim's fragments, or reads adptSim's amplicons with `-amp`, and simulates single- or paired-end reads with ART's quality profiles, substitutions and indels. It covers all eleven `-ss` systems (GA1, GA2, HS10, HS20, HS25, HSXn, HSXt, MinS, MSv1, MSv3, NS50) and custom `-1`/`-2` profiles.
+* For the same amplicons and seed, its FASTQ is byte-for-byte that of the patched art_illumina. This was checked on all eleven systems, single- and paired-end, with and without indels. From the fragments, with `--adptseed` set to adptSim's seed, it is byte-for-byte that of adptSim followed by art_illumina.
+* It needs only a C++11 compiler and zlib, and nothing is downloaded. The ART profiles are embedded in the binary from `src/seqsim_profiles/`. It builds statically and for aarch64. A cross-compiled static binary writes the same reads under qemu.
+* 2.5 to 3.3 times faster than adptSim plus art_illumina on one core, because there is no amplicon file in between. Its read simulation alone is about twice as fast as art_illumina's. With `-t 4`, which compresses the output on several threads, it is 10 times faster.
+* seqSim is derived from ART (GPL-3, Copyright (c) 2008-2016 Weichun Huang). Please cite ART (Huang et al., Bioinformatics 2012) when you use it.
+
+### gargammel.pl: --sim seqsim|art
+* `--sim seqsim` runs seqSim on `_d.fa.gz` in place of adptSim and art_illumina, and writes no `_a.fa.gz`. `--sim art` keeps the current pipeline.
+* `art` remains the default whenever art_illumina is built. `seqsim` is the default only when seqSim is built and art_illumina is not.
+* For the same `--seed` both give the same reads, including with `--noindel`, `-qs`/`-qs2` and `-se`.
+
+### Build
+* `make` also builds seqSim. `make noart` builds everything except ART, and `make art` builds ART alone. `make static` also covers seqSim.
+
 ### gargammel.pl: bacterial contaminant files
 * A FASTA file in `bact/` that is not in `bact/list` receives no fragments. gargammel.pl now prints a warning naming it, instead of ignoring it silently.
 * Two debugging `print` lines that wrote every list/file comparison to standard output were removed.

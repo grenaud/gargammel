@@ -425,7 +425,7 @@ sub usage
 	                                \t         as art (the default if art_illumina is not built)
 
 	--seed  [int]                   \tSeed the random number generators so that a run is exactly reproducible.
-	                                \tEach sub-program (fragSim, deamSim, adptSim, art) receives its own
+	                                \tEach sub-program (fragSim, deamSim, adptSim, art or seqSim) receives its own
 	                                \tseed derived from this one. (Default: seeded from the clock)
 
 

@@ -71,6 +71,7 @@ Requirements:
 * cmake, you can install on Ubuntu by typing: sudo apt install cmake
 * zlib
 * lib gsl, you can install on Ubuntu by typing: sudo apt-get install libgsl0-dev
+  (needed by ART only; seqSim, which can replace it, needs nothing beyond zlib)
 
 If you plan on using ms2chromosomes.py to simulate chromosomes based on ms, you also need: 
  * Hudson's ms (see: http://home.uchicago.edu/rhudson1/source/mksamples.html)
@@ -93,7 +94,17 @@ In the main directory, simply type
 
   make 
 
-This should install bamtools (C++ library to read/write BAM files) and ART (Illumina read simulator).
+This should install bamtools (C++ library to read/write BAM files) and ART (Illumina read simulator),
+and build seqSim, gargammel's own re-implementation of the part of ART it uses
+(see the section on seqSim below).
+
+To build everything except ART, so that nothing is downloaded from Dropbox and
+gargammel.pl uses seqSim, type
+
+  make noart
+
+seqSim on its own needs only a C++11 compiler and zlib: `make -C src seqSim`
+(`make -C src seqSim STATIC=1` for a static binary).
 
 ### Static binaries
 
@@ -102,14 +113,14 @@ where you cannot install libraries, type
 
   make static
 
-instead. This builds everything as above, then relinks the six programs in
+instead. This builds everything as above, then relinks the seven programs in
 `src/` and `art_illumina` against the static libc, libstdc++, libz and libgsl,
 so that they have no shared library dependencies at all:
 
     $ ldd src/fragSim
     	not a dynamic executable
 
-The seven binaries are then self-contained; `gargammel.pl` itself is a Perl
+The eight binaries are then self-contained; `gargammel.pl` itself is a Perl
 script and still needs perl. The simulated reads are unaffected: a static build
 gives the same output as an ordinary one, seed for seed.
 
@@ -130,9 +141,12 @@ To check that the individual subcomponents behave as expected, type
 
   make test
 
-This runs fragSim, deamSim, adptSim, fasta2fastas, mapDamage2prof and
-damage_patterns2prof on small synthetic inputs, then runs gargammel.pl itself,
-and verifies the output of each. It takes about a minute, writes everything to
+This runs fragSim, deamSim, adptSim, fasta2fastas, mapDamage2prof,
+damage_patterns2prof and seqSim on small synthetic inputs, then runs
+gargammel.pl itself, and verifies the output of each. When art_illumina is
+built, seqSim's reads are checked against it byte for byte. When
+`aarch64-linux-gnu-g++` and `qemu-aarch64` are installed, seqSim is also
+cross-compiled for aarch64 and checked to write the same reads under qemu. It takes about a minute, writes everything to
 a temporary directory and needs no data beyond what is in this repository.
 
 To run a single group of tests, or to keep the temporary directory around to
@@ -153,6 +167,10 @@ simulate the in vivo process by which ancient DNA fragments are retrieved:
 * adptSim: adding of adapters to create raw Illumina reads (without errors and quality scores)
 
 Finally, the simulated raw Illumina reads are sent to ART to add sequencing errors and corresponding quality scores.
+
+seqSim can replace the last two steps (adptSim and ART) with a single program
+that writes the same reads; see the section on seqSim below and
+`gargammel.pl --sim`.
 
 Input description:
 -------------------------------------------------------------------------------------
@@ -385,6 +403,94 @@ the two never mix. Building the ALN or SAM header needs a second pass over the
 reference, which is impossible on a pipe; ART says so rather than writing a
 headerless file, so use `-na` without `-sam` when reading from stdin.
 
+
+
+seqSim: adapters and sequencing errors without ART
+-------------------------------------------------------------------------------------
+
+`src/seqSim` does in one program what adptSim and art_illumina do at the end of
+the pipeline: it takes the damaged fragments (the `_d.fa.gz` file deamSim
+writes, gzipped or not, or `-` for stdin), adds the adapters the way adptSim
+does, and simulates Illumina reads with ART's empirical quality profiles,
+quality-dependent substitutions and insertions/deletions. It is a native C++11
+re-implementation of art_illumina's amplicon mode and needs nothing but zlib:
+no GSL, no bamtools, no libgab and no download. The ART quality profiles of
+every `-ss` system are built into the binary, so a static seqSim is
+self-contained.
+
+It writes the same reads as adptSim followed by the art_illumina that
+gargammel builds. seqSim follows art_illumina draw for draw with the same
+random number generator, so for the same amplicons and seed the FASTQ is
+byte-for-byte identical, with or without indels, single- or paired-end, on all
+eleven sequencing systems. `--adptseed` stands in for adptSim's `--seed`, which
+covers the random bases that pad fragments shorter than read plus adapter. The
+reads match art_illumina exactly, not just statistically.
+
+gargammel.pl picks the last stage with `--sim`:
+
+* `--sim art`: adptSim, then art_illumina (the default whenever ART is built);
+* `--sim seqsim`: seqSim, straight from `_d.fa.gz`. No `_a.fa.gz` amplicon
+  file is written. This is the default when seqSim is built and ART is not,
+  as after `make noart`.
+
+seqSim takes its seeds in the order adptSim and art take theirs, so a run
+with `--seed` gives the same reads with either choice.
+
+On its own, the one-line pipeline above becomes:
+
+    src/fragSim -n 1000000 -f src/sizefreq.size.gz --seed 1 ref.fa \
+     | src/deamSim -damage 0.024,0.36,0.0097,0.68 --seed 2 /dev/stdin \
+     | src/seqSim -ss HS25 -p -l 75 --adptseed 3 --seed 4 -gzl 4 -o sim_s -
+
+This writes `sim_s1.fq.gz` and `sim_s2.fq.gz`, the same reads as the adptSim
+and art_illumina version with seeds 3 and 4. Drop `-p` for single-end reads
+(`sim_s.fq.gz`). With `-amp`, seqSim reads amplicons as adptSim
+`-arts`/`-artp` writes them, as `art_illumina -amp` does. It also accepts
+art_illumina's names for the options gargammel uses (`-ss`, `-l`, `-p`, `-c`,
+`-qs`, `-qs2`, `-ir`, `-dr`, `-ir2`, `-dr2`, `-rs`, `-gzl`, `-o`, `--fq1`,
+`--fq2`, `-i`, `-1`/`-2` for custom profiles), and adptSim's `-f`/`-s` for the
+adapters. Run `src/seqSim --help` for the full list.
+
+Speed, on 1M fragments drawn with `src/sizefreq.size.gz`, writing `-gzl 4`
+FASTQ, one core unless stated (wall-clock seconds):
+
+| run | adptSim + art_illumina | seqSim | seqSim `-t 4` | core only: art_illumina / seqSim |
+|---|---|---|---|---|
+| HS25, 75bp, paired-end  | 7.6 + 5.7 = 13.2 | 5.0  | 1.3 | 1.56 / 0.85 |
+| HS25, 75bp, single-end  | 5.7 + 2.8 = 8.5  | 2.6  | 0.8 | 0.66 / 0.40 |
+| HS25, 150bp, paired-end | 11.5 + 9.8 = 21.3 | 8.5 | 2.0 | 2.83 / 1.46 |
+| MSv3, 250bp, paired-end | 24.4 + 17.9 = 42.3 | 15.0 | 3.3 | 5.10 / 2.55 |
+
+"Core only" is the read simulation alone. Both programs read the same plain
+amplicon file and write plain FASTQ, and the reads are identical.
+
+Most of seqSim's gain comes from skipping adptSim's pass and the gzipped
+amplicon file between the two programs. Compressing the FASTQ is most of
+what remains, so `-t [n]` deflates each output file on n threads. The
+output is a series of independent gzip members of 4MB of data each. That
+is still a valid gzip file, and it is the same bytes whatever `-t` is.
+gargammel.pl runs seqSim on one thread.
+
+What seqSim does not do: art_illumina's non-amplicon modes (`-f`/`-m`/`-s`
+fragment sampling, mate pairs), its ALN and SAM output, and the per-base
+profiles of `-sp` are left out, since gargammel uses none of them. Without
+`-ss` or `-1`, seqSim uses the HS25 profiles, where art_illumina picks one by
+read length. A few corner cases where art_illumina aborts or never finishes
+are handled rather than reproduced: an amplicon shorter than the read is
+skipped with a warning in single-end mode too, and a request for more
+deletions than a read has room for is not drawn. Such cases are rarer than
+one read in a billion at the default rates. art_illumina also reads past
+the end of its error-rate table for quality scores of 80 and above, which
+take `-qs` shifts of about +40. seqSim uses 10^(-Q/10) there.
+
+seqSim is derived from ART and distributed, like ART, under the GNU GPL version
+3. The algorithm and the quality profiles (`src/seqsim_profiles/`, embedded in
+`src/seqSimProfiles.cpp` by `src/seqsim_profiles/embed_profiles.pl`) are those
+of art_illumina (ART MountRainier 2016-06-05, Copyright (c) 2008-2016 Weichun
+Huang). If you use seqSim, please cite ART as well as gargammel:
+
+    Huang, Weichun, et al. "ART: a next-generation sequencing read simulator."
+    Bioinformatics 28.4 (2012): 593-594.
 
 
 Sequencing indels:
