@@ -794,6 +794,8 @@ this loop along with hand-made alignments covering the edge cases.
     2500 150 bp R1 profile turns cycle 101's Q38 into Q41. seqProf merges
     such rare values into the quality below them, so its profiles are not
     affected.
+    Also, art_illumina handles qualities up to 79 only, so higher ones (rare
+    in Illumina data) are written as 79.
   * The profile is only as good as the trusted regions: too few reads give
     noisy distributions (the summary warns below 10,000 reads), and a high
     fraction of masked sites or of reads dropped for too many mismatches
