@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <climits>
+#include <cerrno>
 #include <stdint.h>
 
 #include <api/BamReader.h>
@@ -97,10 +98,12 @@ struct Options {
     int    maxDepth;
     bool   noDamage;
     bool   recal;
+    int    maxReadLen;
     Options():
         qualFrom(QF_OVERLAP), forcedLen(0), minMapq(30), maxMismatchFrac(0.10),
         keepDups(false), keepQCfail(false), mask(true), maskDepth(10),
-        maskFrac(0.20), maskAlt(3), maxDepth(0), noDamage(false), recal(false){}
+        maskFrac(0.20), maskAlt(3), maxDepth(0), noDamage(false), recal(false),
+        maxReadLen(10000){}
 };
 
 /////////////////////////////////////////////////////////////////////////////
@@ -125,18 +128,41 @@ struct LenStats {
     inline uint64_t & sb(int c,int r,int b){ return sub[(size_t)c*16+r*4+b]; }
 };
 
+// The statistics of a read length take about 5.4 kB per cycle.  Every length
+// is counted, but full statistics are kept only for --len, or, without it,
+// for the lengths seen first until they add up to this many cycles (about
+// 260 MB per read of the pair; every length from 1 to 300bp fits).  The
+// profile is written for the most common length, which is nearly always
+// among them; if it is not, seqProf says so and asks for --len.
+static const uint64_t LENSTATS_MAX_CYCLES = 48000;
+
 struct MateStats {
-    map<int, LenStats*> byLen;  // read length -> statistics
+    map<int, uint64_t> nByLen;  // read length -> reads that passed the filters
+    map<int, LenStats*> byLen;  // read length -> statistics, for the lengths kept
+    uint64_t cycles;            // sum of the lengths in byLen
+    int forcedLen;              // --len, or 0
+    MateStats(): cycles(0), forcedLen(0){}
+    // Counts a read of this length; its statistics, or 0 if they are not kept.
     LenStats * get(int len){
+        nByLen[len]++;
         map<int,LenStats*>::iterator it=byLen.find(len);
         if(it!=byLen.end()) return it->second;
+        if(forcedLen>0 ? len!=forcedLen : cycles+(uint64_t)len>LENSTATS_MAX_CYCLES) return 0;
         LenStats * s=new LenStats(len);
         byLen[len]=s;
+        cycles+=(uint64_t)len;
         return s;
     }
     uint64_t totalReads() const {
         uint64_t n=0;
-        for(map<int,LenStats*>::const_iterator it=byLen.begin();it!=byLen.end();++it) n+=it->second->reads;
+        for(map<int,uint64_t>::const_iterator it=nByLen.begin();it!=nByLen.end();++it) n+=it->second;
+        return n;
+    }
+    // reads of the lengths whose statistics are not kept (other than --len)
+    uint64_t untrackedReads(int * nlen) const {
+        uint64_t n=0; *nlen=0;
+        for(map<int,uint64_t>::const_iterator it=nByLen.begin();it!=nByLen.end();++it)
+            if(!byLen.count(it->first) && (forcedLen==0 || it->first==forcedLen)){ n+=it->second; (*nlen)++; }
         return n;
     }
     ~MateStats(){
@@ -146,7 +172,7 @@ struct MateStats {
 
 // Why reads were not used, in the order the filters are applied.
 enum SkipReason {
-    SK_SECONDARY=0, SK_SUPPLEMENTARY, SK_QCFAIL, SK_DUPLICATE, SK_NOQUAL, SK_UNMAPPED,
+    SK_SECONDARY=0, SK_SUPPLEMENTARY, SK_QCFAIL, SK_DUPLICATE, SK_NOQUAL, SK_TOOLONG, SK_UNMAPPED,
     SK_MAPQ, SK_NOREF, SK_BADCIGAR, SK_NOALIGNED, SK_MISMATCH, SK_OUTSIDE, SK_NREASONS
 };
 static const char * SKIPNAME[SK_NREASONS] = {
@@ -155,6 +181,7 @@ static const char * SKIPNAME[SK_NREASONS] = {
     "failed QC (flag 0x200)",
     "duplicate (flag 0x400)",
     "no sequence, no qualities, or a quality > 93",
+    "longer than --max-readlen (hard clips included)",
     "unmapped",
     "mapping quality below --mapq",
     "contig absent from the reference FASTA",
@@ -457,6 +484,20 @@ public:
         if((flag & 0x200) && !opt.keepQCfail){ cnt.skipped[SK_QCFAIL]++; return; }
         if((flag & 0x400) && !opt.keepDups){ cnt.skipped[SK_DUPLICATE]++; return; }
         if(!qualitiesOk(al)){ cnt.skipped[SK_NOQUAL]++; return; }
+        {
+            // the read as sequenced, hard clips included: a corrupt or absurd
+            // CIGAR (200000000H10M) must not size the statistics
+            int64_t full=(int64_t)al.QueryBases.size();
+            const vector<CigarOp> & cg=al.CigarData;
+            if(!cg.empty() && cg.front().Type=='H') full+=cg.front().Length;
+            if(cg.size()>1 && cg.back().Type=='H') full+=cg.back().Length;
+            if(full>(int64_t)opt.maxReadLen){
+                if(cnt.skipped[SK_TOOLONG]<5)
+                    cerr<<"Warning: read "<<al.Name<<" is "<<full<<" bases long with its hard clips, more than --max-readlen ("<<opt.maxReadLen<<"), skipped"<<(cnt.skipped[SK_TOOLONG]==4 ? " (further ones not reported)" : "")<<endl;
+                cnt.skipped[SK_TOOLONG]++;
+                return;
+            }
+        }
 
         bool mapped=(flag & 0x4)==0 && gid>=0 && !al.CigarData.empty();
         if(!mapped){
@@ -465,8 +506,9 @@ public:
             // unless 0x10 says otherwise.
             int origLen=(int)al.QueryBases.size();
             LenStats * ls=mates[mateOf(flag)].get(origLen);
-            ls->reads++;
             cnt.accepted++;
+            if(ls==0) return;
+            ls->reads++;
             addWholeReadQual(ls,al.QueryBases,al.Qualities,(flag & 0x10)!=0,0,origLen);
             return;
         }
@@ -637,6 +679,7 @@ public:
         cnt.refNBases+=refN;
 
         LenStats * ls=mates[mateOf(pr.flag)].get(origLen);
+        if(ls==0) return; // a length whose statistics are not kept: counted only
         ls->reads++;
 
         if(opt.qualFrom==QF_REGION){
@@ -896,6 +939,15 @@ struct Input {
     Input(): has(false), lastRef(-1), lastPos(-1){}
 };
 
+// Whole-string integer, as strtol reads it; false on anything else.
+static bool parseInt(const char * s, long & v){
+    if(s==0 || *s=='\0') return false;
+    char * e=0; errno=0;
+    long x=strtol(s,&e,10);
+    if(errno!=0 || e==s || *e!='\0') return false;
+    v=x; return true;
+}
+
 static bool nextRecord(Input & in, bool checkSorted){
     in.has=in.reader.GetNextAlignment(in.al);
     if(!in.has) return false;
@@ -946,6 +998,7 @@ int main(int argc, char *argv[]){
         "\t"+"--mapq [N]"+"\t\t\t"+"Minimum mapping quality (default: "+stringify(opt.minMapq)+"; 255, \"unavailable\", passes)\n"+
         "\t"+"--max-mm [F]"+"\t\t\t"+"Drop reads whose mismatches plus indels exceed this fraction of their\n"+
         "\t\t\t\t\t"+"aligned bases, they are probably misplaced (default: "+stringify(opt.maxMismatchFrac)+")\n"+
+        "\t"+"--max-readlen [N]"+"\t\t"+"Skip reads longer than N bases, hard clips included (default: "+stringify(opt.maxReadLen)+")\n"+
         "\t"+"--keep-dups"+"\t\t\t"+"Use reads flagged as duplicates (0x400)\n"+
         "\t"+"--keep-qcfail"+"\t\t\t"+"Use reads flagged as failing QC (0x200)\n"+
         "\t\t\t\t\t"+"Secondary (0x100) and supplementary (0x800) alignments are never used.\n"+
@@ -998,6 +1051,11 @@ int main(int argc, char *argv[]){
         if(a=="--max-depth" && hasNext){ opt.maxDepth=atoi(argv[++i]); continue; }
         if(a=="--no-damage"){ opt.noDamage=true; continue; }
         if(a=="--recal"){ opt.recal=true; continue; }
+        if(a=="--max-readlen" && hasNext){
+            long v;
+            if(!parseInt(argv[++i],v) || v<1 || v>100000000){ cerr<<"Error: --max-readlen must be a positive integer"<<endl; return 1; }
+            opt.maxReadLen=(int)v; continue;
+        }
         if(a.size()>1 && a[0]=='-'){ cerr<<"Error: unknown option or missing value: "<<a<<endl; return 1; }
         opt.bamFiles.push_back(a);
     }
@@ -1008,6 +1066,7 @@ int main(int argc, char *argv[]){
 
     Profiler P;
     P.opt=opt;
+    P.mates[0].forcedLen=P.mates[1].forcedLen=opt.forcedLen;
     if(!P.fasta.open(opt.refFile)) return 1;
     uint64_t bedLines=0;
     if(!readBed(opt.bedFile,P.bed,bedLines)) return 1;
@@ -1146,21 +1205,33 @@ int main(int argc, char *argv[]){
         int L=opt.forcedLen;
         if(L==0){
             uint64_t best=0;
-            for(map<int,LenStats*>::const_iterator it=ms.byLen.begin();it!=ms.byLen.end();++it)
-                if(it->second->reads>=best){ best=it->second->reads; L=it->first; }
+            for(map<int,uint64_t>::const_iterator it=ms.nByLen.begin();it!=ms.nByLen.end();++it)
+                if(it->second>=best){ best=it->second; L=it->first; }
         }
         map<int,LenStats*>::const_iterator itL=ms.byLen.find(L);
-        cerr<<"\n"<<rn<<": "<<total<<" reads passed the filters, "<<ms.byLen.size()<<" distinct length(s)"<<endl;
-        if(itL==ms.byLen.end() || itL->second->reads==0){
+        cerr<<"\n"<<rn<<": "<<total<<" reads passed the filters, "<<ms.nByLen.size()<<" distinct length(s)"<<endl;
+        {
+            int nlen=0;
+            uint64_t un=ms.untrackedReads(&nlen);
+            if(un) cerr<<"  "<<un<<" read(s) of "<<nlen<<" length(s) counted only: the statistics of "<<ms.byLen.size()
+                       <<" length(s) filled the memory set aside for them"<<endl;
+        }
+        if(!ms.nByLen.count(L)){
             if(m==0){ cerr<<"Error: no "<<rn<<" read of length "<<L<<" (--len)"<<endl; return 1; }
             warnings.push_back(rn+": no read of length "+stringify(L)+" (--len), so no R2 profile");
             continue;
         }
+        if(itL==ms.byLen.end()){
+            // only possible without --len, with very many distinct lengths
+            cerr<<"Error: "<<rn<<": the most common read length, "<<L<<"bp, first appeared after the statistics of "
+                <<ms.byLen.size()<<" other lengths had filled the memory set aside for them; run seqProf again with --len "<<L<<endl;
+            return 1;
+        }
         const LenStats * ls=itL->second;
         uint64_t shorter=0, longer=0;
-        for(map<int,LenStats*>::const_iterator it=ms.byLen.begin();it!=ms.byLen.end();++it){
-            if(it->first<L) shorter+=it->second->reads;
-            if(it->first>L) longer+=it->second->reads;
+        for(map<int,uint64_t>::const_iterator it=ms.nByLen.begin();it!=ms.nByLen.end();++it){
+            if(it->first<L) shorter+=it->second;
+            if(it->first>L) longer+=it->second;
         }
         cerr<<"  profile length: "<<L<<(opt.forcedLen ? " (--len)" : " (most common)")<<"; reads used: "<<ls->reads
             <<"; dropped: "<<shorter<<" shorter, "<<longer<<" longer"<<endl;

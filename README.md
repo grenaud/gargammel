@@ -652,6 +652,13 @@ Options worth knowing about (`src/seqProf --help` lists them all):
   * `--len N`: reads of other lengths are left out, and the profile is built
     for the most common length by default (the summary says how many were
     dropped). Hard-clipped reads are kept, without their clipped cycles.
+    Reads longer than `--max-readlen` (10,000 bases, hard clips included)
+    are skipped and counted, so that a corrupt CIGAR cannot exhaust the
+    memory. Without `--len`, every length is counted but full statistics
+    (about 5 kB per cycle) are kept for the lengths seen first only, up to
+    48,000 cycles in all (every length from 1 to 300 bp fits); in the rare
+    case where the most common length is not among them, seqProf stops and
+    asks for `--len`.
   * `--mapq` (default 30), `--max-mm` (default 0.1: drop reads whose
     mismatches and indels exceed 10% of their aligned bases, probably
     misplaced), `--keep-dups`, `--keep-qcfail`. Secondary and supplementary

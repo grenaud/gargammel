@@ -203,6 +203,19 @@ samtools view -b -o "$W/hiq.bam" "$W/hiq.sam" 2>/dev/null
 eq "Q93 written as 79, the highest art_illumina handles" 79 "$(awk -F'\t' '$1=="." && $2==0 {print $3; exit}' "$W/hqR1.txt")"
 grep -q "quality above 79" "$W/hq.log" && pass "  ... with a warning" || fail "  ... with a warning"
 
+# A hard clip of 200M bases (a corrupt record) must not size the statistics
+{ echo "$HDR"
+  sam huge 0 chr1 101 60 200000000H10M "${R1:100:10}" "$QI"
+  sam fine 0 chr1 201 60 10M "${R1:200:10}" "$QI"
+  sam long50 0 chr1 301 60 50M "${R1:300:50}" "$(printf 'I%.0s' $(seq 50))"
+} > "$W/hclip.sam"
+samtools view -b -o "$W/hclip.bam" "$W/hclip.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/hc" "$W/hclip.bam" 2> "$W/hc.log"
+eq "a read with a 200M base hard clip is skipped, not allocated" 0 $?
+eq "  ... and counted as longer than --max-readlen" 1 "$(grep '    longer than --max-readlen' "$W/hc.log" | awk '{print $NF}')"
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --max-readlen 20 -o "$W/hc2" "$W/hclip.bam" 2> "$W/hc2.log"
+eq "--max-readlen 20 skips the 50 bp read too" 2 "$(grep '    longer than --max-readlen' "$W/hc2.log" | awk '{print $NF}')"
+
 #########################################################################
 group "variation mask"
 # 20 reads over position 1101; in 10 of them the base there is changed:
