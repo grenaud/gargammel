@@ -146,8 +146,10 @@ damage_patterns2prof and seqSim on small synthetic inputs, then runs
 gargammel.pl itself, and verifies the output of each. When art_illumina is
 built, seqSim's reads are checked against it byte for byte. When
 `aarch64-linux-gnu-g++` and `qemu-aarch64` are installed, seqSim is also
-cross-compiled for aarch64 and checked to write the same reads under qemu. It takes about a minute, writes everything to
-a temporary directory and needs no data beyond what is in this repository.
+cross-compiled for aarch64 and checked to write the same reads under qemu.
+It takes a few seconds (about ten on a desktop machine), writes everything
+to a temporary directory and needs no data beyond what is in this
+repository.
 
 To run a single group of tests, or to keep the temporary directory around to
 look at what was produced:
