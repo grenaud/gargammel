@@ -86,14 +86,14 @@ public:
     // glibc srand(): a Lehmer generator fills the state, then 310 values
     // are discarded.  A seed of 0 behaves like 1.
     void srand(unsigned int seed){
-        r[0] = (seed == 0) ? 1 : (int32_t)seed;
+        r[0] = (seed == 0) ? 1u : seed;
         for(int i=1; i<31; i++){
-            int32_t prev = r[i-1];
+            int32_t prev = (int32_t)r[i-1];
             int32_t hi = prev / 127773;
             int32_t lo = prev % 127773;
             int32_t word = 16807 * lo - 2836 * hi;
             if(word < 0) word += 2147483647;
-            r[i] = word;
+            r[i] = (uint32_t)word;
         }
         f = 3;
         rear = 0;
@@ -102,20 +102,22 @@ public:
 
     // x[n] = x[n-3] + x[n-31] (mod 2^32), returning x[n] >> 1
     inline int32_t rand(){
-        r[f] = (int32_t)((uint32_t)r[f] + (uint32_t)r[rear]);
-        int32_t result = (int32_t)((uint32_t)r[f] >> 1);
+        uint32_t v = r[f] + r[rear];
+        r[f] = v;
         if(++f >= 31) f = 0;
         if(++rear >= 31) rear = 0;
-        return result;
+        return (int32_t)(v >> 1);
     }
 
     // ART's r_prob(): uniform on [0,1], both ends included
     inline double prob(){ return rand() / (double)ART_RAND_MAX; }
 
 private:
-    int32_t r[31];
-    int f;
-    int rear;
+    // the indices are size_t, not int, so that a store into r cannot alias
+    // them and force the compiler to reload them on every draw
+    uint32_t r[31];
+    size_t f;
+    size_t rear;
 };
 
 // ART's art_floor_nonneg() and art_ceil_nonneg(), for non-negative values
@@ -1068,7 +1070,14 @@ int main(int argc, char* argv[]){
         else if(a == "-gzl" || a == "--gzipLevel"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv < 1 || lv > 9) fatal("-gzl must be in [1,9]"); gzlevel = (int)lv; gzout = true; }
         else if(a == "-t" || a == "--threads"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv < 1 || lv > 256) fatal("-t needs a number of threads"); threads = (int)lv; }
         else if(a == "-q" || a == "--quiet"){ quiet = true; }
-        else if(a == "--seed" || a == "-rs" || a == "--rndSeed"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal(a+" needs an integer"); seed = (unsigned int)labs(lv); seedGiven = true; }
+        else if(a == "--seed" || a == "-rs" || a == "--rndSeed"){
+            // art_illumina takes abs(atoi()): the value is cut to an int
+            // first, which matters for seeds above 2^31-1
+            NEXTARG(); if(!parse_int(argv[i], lv)) fatal(a+" needs an integer");
+            int iv = (int)(uint32_t)(unsigned long)lv;
+            seed = iv < 0 ? (unsigned int)(-(long long)iv) : (unsigned int)iv;
+            seedGiven = true;
+        }
         else if(a == "--adptseed"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal("--adptseed needs an integer"); adptSeed = (unsigned int)lv; adptSeedGiven = true; }
         else if(a == "-i" || a == "--in"){ NEXTARG(); input = argv[i]; }
         else if(a.size() > 1 && a[0] == '-'){ fatal("unknown option "+a+" (see seqSim --help)"); }
