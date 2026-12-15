@@ -3,6 +3,13 @@ CXX      = g++ #-g
 BAMTOOLS= $(realpath ../bamtools/)
 LIBGAB= $(realpath ../libgab/)
 
+# The flags given by the user or the packaging system (environment or command
+# line), before the ones below are appended: seqSim is built with these and
+# its own, not with the libgab/bamtools ones.
+USER_CPPFLAGS := $(CPPFLAGS)
+USER_CXXFLAGS := $(CXXFLAGS)
+USER_LDFLAGS  := $(LDFLAGS)
+
 CXXFLAGS +=  -std=c++0x -Wall -lm -O3 -lz -I${LIBGAB} -I${LIBGAB}/gzstream/ -I${BAMTOOLS}/src/  -c
 LDFLAGS  += ${LIBGAB}/FastQObj.o  ${LIBGAB}/FastQParser.o ${LIBGAB}/PutProgramInHeader.o ${BAMTOOLS}/build/src/libbamtools.a  ${LIBGAB}/libgab.a ${LIBGAB}/gzstream/libgzstream.a -lm -lz
 
@@ -26,9 +33,11 @@ all: $(BINARIES)
 # "make -C src seqSim STATIC=1" a static binary.  To cross-compile, pass the
 # compiler, e.g. "make -C src seqSim CXX=aarch64-linux-gnu-g++ STATIC=1" (after
 # a "make -C src clean-seqSim" if objects for another architecture are there).
-# -ffp-contract=off keeps the floating point identical on every architecture.
-SEQSIM_CXXFLAGS = -std=c++11 -O3 -Wall -ffp-contract=off
-SEQSIM_LDFLAGS  = -pthread -lz
+# -ffp-contract=off keeps the floating point identical on every architecture,
+# so it comes after the CPPFLAGS, CXXFLAGS and LDFLAGS from the environment
+# (Debian hardening flags, conda's -I/-L $PREFIX ...), which are honored.
+SEQSIM_CXXFLAGS = -std=c++11 -O3 -Wall $(USER_CPPFLAGS) $(USER_CXXFLAGS) -ffp-contract=off
+SEQSIM_LDFLAGS  = $(USER_LDFLAGS) -pthread -lz
 ifdef STATIC
 SEQSIM_LDFLAGS += -static
 endif
@@ -40,7 +49,7 @@ seqSimProfiles.o:	seqSimProfiles.cpp seqSimProfiles.h
 	${CXX} ${SEQSIM_CXXFLAGS} -c seqSimProfiles.cpp
 
 seqSim:	seqSim.o seqSimProfiles.o
-	${CXX} -o $@ $^ $(SEQSIM_LDFLAGS)
+	${CXX} $(USER_CXXFLAGS) -o $@ $^ $(SEQSIM_LDFLAGS)
 
 # seqSimProfiles.cpp is generated from the profiles in seqsim_profiles/ and
 # kept in the repository, so that building needs no perl; regenerate it with

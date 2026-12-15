@@ -1210,6 +1210,17 @@ test_seqSim() {
     done
     eq "the $nprof embedded profiles are the ones in src/seqsim_profiles" 0 "$bad"
 
+    # --- the build honors the flags of the environment (packaging) ------------
+    if command -v make >/dev/null 2>&1 && [ -f "$SRCDIR/Makefile" ]; then
+	local mk
+	mk=$(env CPPFLAGS=-DGARG_CPPF CXXFLAGS=-DGARG_CXXF LDFLAGS=-Wl,-O1,--garg-ldf \
+	     make -s -n -B -C "$SRCDIR" seqSim 2>/dev/null)
+	eq "make seqSim passes CPPFLAGS and CXXFLAGS from the environment to the compiler" 2 \
+	   "$(printf '%s\n' "$mk" | grep -- '-c seqSim.cpp' | grep -o -- '-DGARG_C[PX]*F' | wc -l | tr -d ' ')"
+	eq "and LDFLAGS to the linker" 1 \
+	   "$(printf '%s\n' "$mk" | grep -- '-o seqSim ' | grep -c -- '--garg-ldf')"
+    fi
+
     # --- paired end -------------------------------------------------------
     local A="-ss HS25 -p -l 75"
     run ss-pe1 "$prog" $A --seed 11 -o "$W/ss_pe1" "$FR"
