@@ -109,6 +109,18 @@ and `make art` to add ART later.
 seqSim on its own needs only a C++11 compiler and zlib: `make -C src seqSim`
 (`make -C src seqSim STATIC=1` for a static binary).
 
+For distribution packagers: seqSim is built with the `CPPFLAGS`, `CXXFLAGS`
+and `LDFLAGS` of the environment (hardening flags, conda's `-I$PREFIX/include`
+and `-L$PREFIX/lib`...), on top of its own `-std=c++11 -O3 -Wall`, so that
+yours come later and win (an `-O2` of yours replaces the `-O3`). The one
+exception is `-ffp-contract=off`, which is put last on purpose: it keeps the
+floating point, and so the reads, the same on every architecture and with
+every compiler, and a `-ffp-contract=fast` from the environment must not undo
+it. Give these variables in the environment (`CXXFLAGS=... make`), not on the
+make command line (`make CXXFLAGS=...`): the programs built with libgab and
+bamtools add their own flags to `CXXFLAGS` and `LDFLAGS`, and a value given on
+the command line would replace those instead.
+
 ### Static binaries
 
 If you need binaries that can be copied to another machine, or to a cluster
