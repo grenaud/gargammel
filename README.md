@@ -648,7 +648,11 @@ Options worth knowing about (`src/seqProf --help` lists them all):
     reads the errors come from, but whole, so that every cycle is represented
     by the same reads. `all` takes every read that passes the filters,
     unmapped ones included, which is the closest to `art_profiler_illumina`
-    and gives the most data; `region` takes only the bases aligned in trusted
+    and gives the most data. Unmapped reads have no mapping quality and no
+    alignment, so they bypass `--mapq` and `--max-mm` (the duplicate, QC-fail,
+    secondary and supplementary filters still apply): with `all`, the
+    qualities of reads that failed to map, often the worst ones, are in the
+    profile; `region` takes only the bases aligned in trusted
     regions, which leaves the read ends under-represented near region
     boundaries.
   * `--len N`: reads of other lengths are left out, and the profile is built
@@ -783,7 +787,8 @@ profile come with their true alignments, so seqProf can be checked in a
 closed loop: profile the simulated reads, simulate again with the learned
 profile, and compare. On a 2 Mb synthetic genome at 30x (HiSeq 2500 2x150,
 HiSeq 2000 2x100, MiSeq v3 2x250, HiSeq X 2x150, MiniSeq and HiSeq 2500
-single-end), the learned profiles differ from ART's built-in ones only by
+single-end), the learned profiles differ from the ones art_illumina uses
+for `-ss` (the profiles compiled into it, which seqSim embeds too) only by
 sampling noise (mean per-cycle difference in mean quality 0.004-0.019, total
 variation distance 0.0003-0.004 per cycle), and the reads simulated with them
 match the originals as closely as two runs with the built-in profile match
@@ -793,6 +798,14 @@ insertion and deletion rates within their counting noise. Realigning with bwa
 mem gives the same profile and substitution rates (indels about 4% fewer,
 from clipping near read ends). `tests/test_seqProf.sh` runs a small version of
 this loop along with hand-made alignments covering the edge cases.
+
+The comparison is with the compiled-in profiles, not with the files in ART's
+`Illumina_profiles/` directory, and for one system they differ: `-ss HS25` at
+150bp uses `HiSeq2500L150R1filter.txt`/`HiSeq2500L150R2filter.txt`, while
+`HiSeq2500L150R1.txt`/`HiSeq2500L150R2.txt` next to them (commented out in
+ART's source) have a mean quality lower by 1.0 (R1) and 1.9 (R2), up to 2.4
+and 4.0 at some cycles. Every other shipped file holds exactly the
+compiled-in profile of the same name.
 
 **Caveats.**
 
