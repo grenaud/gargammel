@@ -4,6 +4,12 @@ gargammel release notes
 Unreleased
 -------------------------------------------------------------------------------------
 
+### The default simulator is now seqSim, and `make` no longer builds ART
+* gargammel.pl adds the adapters and simulates the sequencing with seqSim (`--sim seqsim`) whenever `src/seqSim` is built, which `make` does. seqSim gives the same reads as adptSim followed by art_illumina for the same `--seed` (byte for byte), so simulations do not change; it is faster and writes no `_a.fa.gz` amplicon file.
+* `make` builds the programs in `src/` (seqSim and seqProf included) and no longer downloads or builds ART, so the default build downloads nothing beyond libgab and bamtools, and needs no GSL.
+* To get the old behavior: `make art` downloads, patches and builds ART as before, and `gargammel.pl --sim art` then runs adptSim and art_illumina. `--sim art` is kept for this release and may be removed in a later one. Without seqSim built, gargammel.pl falls back to `--sim art`.
+* `make noart` and `make static-noart` still work, as aliases of `make` and `make static`. `make static` no longer includes ART; `make static-art` adds a static art_illumina.
+
 ### seqSim: adapters and sequencing errors without ART
 * New program `src/seqSim`. It does what adptSim followed by art_illumina does: it adds the adapters to deamSim's fragments, or reads adptSim's amplicons with `-amp`, and simulates single- or paired-end reads with ART's quality profiles, substitutions and indels. It covers all eleven `-ss` systems (GA1, GA2, HS10, HS20, HS25, HSXn, HSXt, MinS, MSv1, MSv3, NS50) and custom `-1`/`-2` profiles.
 * For the same amplicons and seed, its FASTQ is byte-for-byte that of the patched art_illumina. This was checked on all eleven systems, single- and paired-end, with and without indels. From the fragments, with `--adptseed` set to adptSim's seed, it is byte-for-byte that of adptSim followed by art_illumina.
@@ -21,8 +27,8 @@ Unreleased
 * `tests/test_seqProf.sh` (needs samtools).
 
 ### gargammel.pl: --sim seqsim|art
-* `--sim seqsim` runs seqSim on `_d.fa.gz` in place of adptSim and art_illumina, and writes no `_a.fa.gz`. `--sim art` keeps the current pipeline.
-* `art` remains the default whenever art_illumina is built. `seqsim` is the default only when seqSim is built and art_illumina is not.
+* `--sim seqsim` runs seqSim on `_d.fa.gz` in place of adptSim and art_illumina, and writes no `_a.fa.gz`. `--sim art` keeps the previous pipeline.
+* `seqsim` is the default (see above).
 * For the same `--seed` both give the same reads, including with `--noindel`, `-qs`/`-qs2` and `-se`.
 
 ### gargammel.pl: every -ss system, and your own profiles
@@ -30,7 +36,7 @@ Unreleased
 * `--profile-prefix PREFIX` uses `PREFIXR1.txt` (and `PREFIXR2.txt` for paired-end reads), such as seqProf writes, in place of a built-in profile, with either `--sim`.
 
 ### Build
-* `make` also builds seqSim and seqProf. `make noart` builds everything except ART, and `make art` builds ART alone. `make static` also covers seqSim and seqProf, and `make static-noart` builds the static binaries without ART.
+* `make` also builds seqSim and seqProf, and no longer ART (see above); `make art` builds ART alone. `make static` also covers seqSim and seqProf.
 
 ### gargammel.pl: bacterial contaminant files
 * A FASTA file in `bact/` that is not in `bact/list` receives no fragments. gargammel.pl now prints a warning naming it, instead of ignoring it silently.

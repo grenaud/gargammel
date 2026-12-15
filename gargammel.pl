@@ -457,11 +457,11 @@ sub usage
 	                                \tthis for output comparable with an earlier version.
 
 	--sim   [seqsim|art]            \tWhat adds the adapters and simulates the sequencing:
-	                                \t  art    adptSim, then ART's art_illumina (the default whenever
-	                                \t         art_illumina is built)
-	                                \t  seqsim src/seqSim, a native re-implementation of both that needs
-	                                \t         no ART; given the same --seed it writes the same reads
-	                                \t         as art (the default if art_illumina is not built)
+	                                \t  seqsim src/seqSim, a native re-implementation of adptSim and
+	                                \t         art_illumina that needs no ART (the default whenever
+	                                \t         seqSim is built)
+	                                \t  art    adptSim, then ART's art_illumina (built with 'make art');
+	                                \t         given the same --seed it writes the same reads as seqsim
 
 	--seed  [int]                   \tSeed the random number generators so that a run is exactly reproducible.
 	                                \tEach sub-program (fragSim, deamSim, adptSim, art or seqSim) receives its own
@@ -561,10 +561,11 @@ usage() if ( @ARGV < 1 or
 
 my $damageopt = $damagelegacy ? "-damagelegacy" : "-damage";
 
-#--sim: art (adptSim + art_illumina) stays the default as long as art_illumina
-#is there; seqsim is picked on its own only when it is the one that is built.
+#--sim: seqsim is the default whenever seqSim is built, as it is by "make";
+#art (adptSim + art_illumina, built by "make art") gives the same reads for the
+#same --seed, and is used by default only when seqSim is missing.
 if( !(defined $sim) ){
-  if( (-e $seqsimprog) && !(-e $artprog) ){
+  if( (-e $seqsimprog) || !(-e $artprog) ){
     $sim = "seqsim";
   }else{
     $sim = "art";
@@ -572,10 +573,14 @@ if( !(defined $sim) ){
 }
 $sim = lc($sim);
 if($sim eq "seqsim"){
-  fileExists($seqsimprog);
+  if( !(-e $seqsimprog) ){
+    die "seqSim (".$seqsimprog.") is not built: run 'make' (or 'make -C src seqSim')\n";
+  }
 }elsif($sim eq "art"){
   fileExists($adptsim);
-  fileExists($artprog);
+  if( !(-e $artprog) ){
+    die "--sim art needs ART's art_illumina (".$artprog."), which 'make' does not build: run 'make art', or use --sim seqsim, which gives the same reads\n";
+  }
 }else{
   die "--sim must be seqsim or art, not ".$sim."\n";
 }

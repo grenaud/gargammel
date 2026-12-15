@@ -1010,7 +1010,7 @@ test_damage_patterns2prof() {
 test_art() {
     group "art_illumina"
     local prog="$GARGDIR/art_src_MountRainier/art_illumina"
-    [ -x "$prog" ] || { skip "art_illumina" "not built, run 'make'"; return; }
+    [ -x "$prog" ] || { skip "art_illumina" "not built, run 'make art'"; return; }
 
     # amplicons the way adptSim hands them to art: fragment + adapter + fragment
     local AMP="$W/art_amp.fa"
@@ -1459,7 +1459,7 @@ EOFA
 	eq "the same reads as art_illumina after a pair dropped for Ns with indels too long for it" \
 	   "$(c_md5 "$W/ss_nsart1.fq") $(c_md5 "$W/ss_nsart2.fq")" "$(c_md5 "$W/ss_nsss1.fq") $(c_md5 "$W/ss_nsss2.fq")"
     else
-	skip "seqSim against art_illumina" "art_illumina or adptSim is not built"
+	skip "seqSim against art_illumina" "art_illumina or adptSim is not built ('make art')"
     fi
 }
 
@@ -1540,8 +1540,10 @@ test_gargammel() {
     ne "--help prints something" "" "$(cat "$W/garg-help.out" "$W/garg-help.err")"
 
     # the wrapper checks every executable it drives up front, so without
-    # either ART or seqSim even --mock refuses to start.  It uses ART (after
-    # adptSim) when art_illumina is built, seqSim otherwise.
+    # either ART or seqSim even --mock refuses to start.  It uses seqSim when
+    # it is built (the default), ART (after adptSim) otherwise.  The tests of
+    # the default path run with whichever that is; those of --sim art run
+    # when ART is built ('make art') and are skipped otherwise.
     local HAVEART="" HAVESS="" DEFSIM
     [ -x "$GARGDIR/art_src_MountRainier/art_illumina" ] && HAVEART=1
     [ -x "$SRCDIR/seqSim" ] && HAVESS=1
@@ -1549,7 +1551,7 @@ test_gargammel() {
 	skip "the gargammel.pl pipeline" "neither art_illumina nor seqSim is built, run 'make'"
 	return
     fi
-    if [ -n "$HAVEART" ]; then DEFSIM=art; else DEFSIM=seqsim; fi
+    if [ -n "$HAVESS" ]; then DEFSIM=seqsim; else DEFSIM=art; fi
 
     # the input directory the wrapper expects
     local IN="$W/inputfolder"
@@ -1576,15 +1578,15 @@ test_gargammel() {
     fi
     if [ $DEFSIM = art ]; then
 	if grep -q 'adptSim' "$W/garg-mock.out" "$W/garg-mock.err"; then
-	    pass "--mock reports the adptSim command"
+	    pass "--mock reports the adptSim command (seqSim is not built)"
 	else
-	    fail "--mock reports the adptSim command"
+	    fail "--mock reports the adptSim command (seqSim is not built)"
 	fi
     else
-	if grep -q 'seqSim' "$W/garg-mock.out" "$W/garg-mock.err"; then
-	    pass "--mock reports the seqSim command (art_illumina is not built)"
+	if grep -q 'src/seqSim ' "$W/garg-mock.err" && ! grep -q 'adptSim\|art_illumina' "$W/garg-mock.err"; then
+	    pass "--mock reports the seqSim command, the default, and no adptSim or art_illumina"
 	else
-	    fail "--mock reports the seqSim command (art_illumina is not built)"
+	    fail "--mock reports the seqSim command, the default, and no adptSim or art_illumina"
 	fi
     fi
     if [ ! -s "$W/mockout_s1.fq.gz" ] && [ ! -s "$W/mockout.fq.gz" ]; then
@@ -1689,7 +1691,7 @@ test_gargammel() {
 	fail "the same seed reproduces the forward reads exactly" "no fastq in $W"
     fi
 
-    # the reads come out gzipped straight from art, with no separate gzip pass
+    # the reads come out gzipped straight from the simulator, with no separate gzip pass
     if is_gzip "$W/seed1_s1.fq.gz"; then
 	pass "the reads are written as a valid gzip stream"
     else
@@ -1701,24 +1703,54 @@ test_gargammel() {
 	pass "no separate gzip pass over the reads"
     fi
 
-    # the amplicons go to art gzipped as well, written that way by adptSim
-    # rather than compressed afterwards (seqSim writes no amplicon file)
-    if [ $DEFSIM = seqsim ]; then
-	skip "the amplicons are written gzipped" "seqSim is the default here"
-    elif is_gzip "$W/seed1_a.fa.gz"; then
-	pass "the amplicons are written as a valid gzip stream"
+    # --- --sim art: the same run with adptSim and art_illumina ---------------
+    if [ -n "$HAVEART" ]; then
+	run garg-artseed perl "$prog" --sim art $SEEDARGS --seed 31337 -o "$W/artseed" "$IN"
+	ok "--sim art runs" "$RC" "$(lasterr garg-artseed)"
+	if grep -q 'adptSim' "$W/garg-artseed.err" && grep -q 'art_illumina' "$W/garg-artseed.err" \
+		&& ! grep -q 'src/seqSim ' "$W/garg-artseed.err"; then
+	    pass "--sim art runs adptSim and art_illumina instead of seqSim"
+	else
+	    fail "--sim art runs adptSim and art_illumina instead of seqSim"
+	fi
+	# the amplicons go to art gzipped, written that way by adptSim rather
+	# than compressed afterwards (seqSim writes no amplicon file)
+	if is_gzip "$W/artseed_a.fa.gz"; then
+	    pass "the amplicons are written as a valid gzip stream"
+	else
+	    fail "the amplicons are written as a valid gzip stream" "no $W/artseed_a.fa.gz"
+	fi
+	if [ -e "$W/artseed_a.fa" ]; then
+	    fail "the amplicons never exist uncompressed" "$W/artseed_a.fa is still there"
+	else
+	    pass "the amplicons never exist uncompressed"
+	fi
+	if grep -q 'gzip -f .*_a\.fa' "$W/garg-artseed.err"; then
+	    fail "no separate gzip pass over the amplicons" "gargammel still shells out to gzip"
+	else
+	    pass "no separate gzip pass over the amplicons"
+	fi
+	if is_gzip "$W/artseed_s1.fq.gz" && ! grep -q 'gzip -f .*_s1\.fq' "$W/garg-artseed.err"; then
+	    pass "art writes the reads gzipped, with no separate gzip pass"
+	else
+	    fail "art writes the reads gzipped, with no separate gzip pass"
+	fi
+	if [ $DEFSIM = seqsim ]; then
+	    eq "--sim art gives the reads of the default (--sim seqsim) for the same --seed" \
+	       "$(gzip -cd "$W/seed1_s1.fq.gz" | md5sum) $(gzip -cd "$W/seed1_s2.fq.gz" | md5sum)" \
+	       "$(gzip -cd "$W/artseed_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/artseed_s2.fq.gz" 2>/dev/null | md5sum)"
+	fi
     else
-	fail "the amplicons are written as a valid gzip stream" "no $W/seed1_a.fa.gz"
-    fi
-    if [ -e "$W/seed1_a.fa" ]; then
-	fail "the amplicons never exist uncompressed" "$W/seed1_a.fa is still there"
-    else
-	pass "the amplicons never exist uncompressed"
-    fi
-    if grep -q 'gzip -f .*_a\.fa' "$W/garg-seed1.err"; then
-	fail "no separate gzip pass over the amplicons" "gargammel still shells out to gzip"
-    else
-	pass "no separate gzip pass over the amplicons"
+	skip "gargammel.pl --sim art" "art_illumina is not built ('make art')"
+	if [ -n "$HAVESS" ]; then
+	    run garg-noart perl "$prog" --sim art --mock $SEEDARGS -o "$W/noart" "$IN"
+	    ne "--sim art without art_illumina is refused" 0 "$RC"
+	    if grep -q "make art" "$W/garg-noart.err"; then
+		pass "  ... with a message that says to run 'make art'"
+	    else
+		fail "  ... with a message that says to run 'make art'" "$(lasterr garg-noart)"
+	    fi
+	fi
     fi
 
     # --- --noindel --------------------------------------------------------
@@ -1727,16 +1759,16 @@ test_gargammel() {
     run garg-noindel perl "$prog" $SEEDARGS --seed 31337 --noindel -o "$W/noind" "$IN"
     ok "--noindel runs" "$RC" "$(lasterr garg-noindel)"
     if grep -q -- '-ir 0 -dr 0 -ir2 0 -dr2 0' "$W/garg-noindel.err"; then
-	pass "--noindel zeroes the indel rates art is given"
+	pass "--noindel zeroes the indel rates the simulator is given"
     else
-	fail "--noindel zeroes the indel rates art is given" "not in the art command"
+	fail "--noindel zeroes the indel rates the simulator is given" "not in the $DEFSIM command"
     fi
     if grep -q -- '-ir 0' "$W/garg-seed1.err"; then
 	fail "indels are on unless --noindel is given" "gargammel zeroed them anyway"
     else
 	pass "indels are on unless --noindel is given"
     fi
-    # same seed, so the reads differ only by the indels art did or did not add
+    # same seed, so the reads differ only by the indels the simulator did or did not add
     if [ -s "$W/noind_s1.fq.gz" ]; then
 	ne "--noindel changes the reads" \
 	   "$(gzip -cd "$W/seed1_s1.fq.gz" | md5sum)" \
@@ -1849,11 +1881,14 @@ test_gargammel() {
 	eq "--sim seqsim: the same seed reproduces the reads" \
 	   "$(gzip -cd "$W/ss1_s1.fq.gz" | md5sum) $(gzip -cd "$W/ss1_s2.fq.gz" | md5sum)" \
 	   "$(gzip -cd "$W/ss2_s1.fq.gz" | md5sum) $(gzip -cd "$W/ss2_s2.fq.gz" | md5sum)"
-	if [ -n "$HAVEART" ] && [ -s "$W/seed1_s1.fq.gz" ]; then
+	if [ -n "$HAVEART" ] && [ -s "$W/artseed_s1.fq.gz" ]; then
 	    eq "--sim seqsim and --sim art give the same reads for the same --seed" \
-	       "$(gzip -cd "$W/seed1_s1.fq.gz" | md5sum) $(gzip -cd "$W/seed1_s2.fq.gz" | md5sum)" \
+	       "$(gzip -cd "$W/artseed_s1.fq.gz" | md5sum) $(gzip -cd "$W/artseed_s2.fq.gz" | md5sum)" \
 	       "$(gzip -cd "$W/ss1_s1.fq.gz" | md5sum) $(gzip -cd "$W/ss1_s2.fq.gz" | md5sum)"
 	fi
+	eq "--sim seqsim is the default" \
+	   "$(gzip -cd "$W/seed1_s1.fq.gz" | md5sum) $(gzip -cd "$W/seed1_s2.fq.gz" | md5sum)" \
+	   "$(gzip -cd "$W/ss1_s1.fq.gz" | md5sum) $(gzip -cd "$W/ss1_s2.fq.gz" | md5sum)"
     else
 	fail "--sim seqsim writes both mates, gzipped" "no fastq in $W"
     fi
@@ -1865,9 +1900,15 @@ test_gargammel() {
     else
 	fail "--noindel zeroes the indel rates seqSim is given"
     fi
-    if [ -n "$HAVEART" ] && [ -s "$W/noind_s1.fq.gz" ]; then
+    if [ -n "$HAVEART" ]; then
+	run garg-artnoind perl "$prog" --sim art $SEEDARGS --seed 31337 --noindel -o "$W/artnoind" "$IN"
+	if grep 'art_illumina' "$W/garg-artnoind.err" | grep -q -- '-ir 0 -dr 0 -ir2 0 -dr2 0'; then
+	    pass "--noindel zeroes the indel rates art_illumina is given"
+	else
+	    fail "--noindel zeroes the indel rates art_illumina is given" "$(lasterr garg-artnoind)"
+	fi
 	eq "--noindel: --sim seqsim and --sim art give the same reads" \
-	   "$(gzip -cd "$W/noind_s1.fq.gz" | md5sum)" "$(gzip -cd "$W/ssnoind_s1.fq.gz" | md5sum)"
+	   "$(gzip -cd "$W/artnoind_s1.fq.gz" 2>/dev/null | md5sum)" "$(gzip -cd "$W/ssnoind_s1.fq.gz" | md5sum)"
     fi
 
     run garg-ssse perl "$prog" --sim seqsim --comp 0,0,1 -n 200 -l 40 -se -rl 60 --seed 99 -qs -3 -o "$W/ssse" "$IN"

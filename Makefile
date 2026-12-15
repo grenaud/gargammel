@@ -5,11 +5,14 @@ OS := $(shell uname)
 export BAMTOOLSLIB = $(realpath ./bamtools/build/src)
 
 
-all: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim src/seqProf art_src_MountRainier/art_illumina_src/art_illumina.o
+# The programs in src/, seqSim included, which gargammel.pl uses for the
+# adapters and the sequencing (--sim seqsim, the default).  ART is not part of
+# it and nothing is fetched from Dropbox: "make art" adds it.
+all: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim src/seqProf
 
-# Everything but ART: gargammel.pl then runs seqSim for the adapters and the
-# sequencing (--sim seqsim), and nothing is fetched from Dropbox.
-noart: 	src/fragSim src/deamSim src/adptSim src/fasta2fastas src/seqSim src/seqProf
+# What "make" did before ART left the default build; kept for scripts that
+# call it.
+noart: all
 
 # ART alone (downloaded, patched and built), for gargammel.pl --sim art
 art: art_src_MountRainier/art_illumina_src/art_illumina.o
@@ -76,33 +79,33 @@ endif
 # Statically linked binaries, for copying to a machine that does not have the
 # same shared libraries, or for a cluster where they cannot be installed.  This
 # builds everything the ordinary way first, then relinks the eight programs in
-# src/ and art_illumina against the static libc, libstdc++, libz and libgsl.
-# static-noart does the same without ART (nothing is downloaded).
+# src/ against the static libc, libstdc++ and libz.  static-art does the same
+# and adds a static art_illumina (downloading ART, as "make art" does).
+# static-noart is the same as static, kept for scripts that call it.
 # libgab and bamtools are linked from their .a archives either way, so only the
 # system libraries change.
 #
 # It needs the static system libraries to be installed, which is a separate
 # package from the headers on most distributions: on Debian/Ubuntu that is
-# libc6-dev, zlib1g-dev and libgsl-dev, all of which ship the .a alongside the
-# .so.  On macOS Apple does not ship a static libc and the link will fail; use
-# the ordinary build there.
+# libc6-dev and zlib1g-dev, and libgsl-dev for static-art, all of which ship
+# the .a alongside the .so.  On macOS Apple does not ship a static libc and the
+# link will fail; use the ordinary build there.
+STATICBINS = src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof src/seqSim src/seqProf
+
 static: all
 	$(MAKE) -C src static
-	rm -f art_src_MountRainier/art_illumina
-	cd art_src_MountRainier/ && $(MAKE) art_illumina LDFLAGS="-static"
 	@echo ""
 	@echo "Static binaries:"
-	@for b in src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof src/seqSim src/seqProf art_src_MountRainier/art_illumina; do \
+	@for b in $(STATICBINS); do \
 		if file $$b 2>/dev/null | grep -q 'statically linked'; then echo "  ok      $$b"; else echo "  DYNAMIC $$b"; fi; \
 	done
 
-static-noart: noart
-	$(MAKE) -C src static
-	@echo ""
-	@echo "Static binaries:"
-	@for b in src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof src/seqSim src/seqProf; do \
-		if file $$b 2>/dev/null | grep -q 'statically linked'; then echo "  ok      $$b"; else echo "  DYNAMIC $$b"; fi; \
-	done
+static-noart: static
+
+static-art: static art
+	rm -f art_src_MountRainier/art_illumina
+	cd art_src_MountRainier/ && $(MAKE) art_illumina LDFLAGS="-static"
+	@if file art_src_MountRainier/art_illumina 2>/dev/null | grep -q 'statically linked'; then echo "  ok      art_src_MountRainier/art_illumina"; else echo "  DYNAMIC art_src_MountRainier/art_illumina"; fi
 
 bacterialex:
 	mkdir -p bactDBexample
@@ -121,4 +124,4 @@ test: all
 	bash tests/run_tests.sh $(TESTARGS)
 
 
-.PHONY: all noart art static static-noart test
+.PHONY: all noart art static static-noart static-art test
