@@ -5,7 +5,7 @@ Unreleased
 -------------------------------------------------------------------------------------
 
 ### The default simulator is now seqSim, and `make` no longer builds ART
-* gargammel.pl adds the adapters and simulates the sequencing with seqSim (`--sim seqsim`) whenever `src/seqSim` is built, which `make` does. seqSim gives the same reads as adptSim followed by art_illumina for the same `--seed` (byte for byte), so simulations do not change; it is faster and writes no `_a.fa.gz` amplicon file.
+* gargammel.pl adds the adapters and simulates the sequencing with seqSim (`--sim seqsim`) whenever `src/seqSim` is built, which `make` does. seqSim gives the same reads as adptSim followed by art_illumina for the same `--seed` (byte for byte), so simulations do not change (except where art_illumina would have stopped with an error, see below); it is faster and writes no `_a.fa.gz` amplicon file.
 * `make` builds the programs in `src/` (seqSim and seqProf included) and no longer downloads or builds ART, so the default build downloads nothing beyond libgab and bamtools, and needs no GSL.
 * To get the old behavior: `make art` downloads, patches and builds ART as before, and `gargammel.pl --sim art` then runs adptSim and art_illumina. `--sim art` is kept for this release and may be removed in a later one. Without seqSim built, gargammel.pl falls back to `--sim art`.
 * `make noart` and `make static-noart` still work, as aliases of `make` and `make static`. `make static` no longer includes ART; `make static-art` adds a static art_illumina.

@@ -114,6 +114,7 @@ after which `gargammel.pl --sim art` runs adptSim and art_illumina as before.
 `--sim art` is kept for this release and may be removed in a later one.
 `make noart`, which built everything but ART, still works and is now the same
 as `make`.
+
 seqSim on its own needs only a C++11 compiler and zlib: `make -C src seqSim`
 (`make -C src seqSim STATIC=1` for a static binary).
 
