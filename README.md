@@ -677,8 +677,10 @@ Options worth knowing about (`src/seqProf --help` lists them all):
     memory. Without `--len`, every length is counted but full statistics
     (about 5 kB per cycle) are kept for the lengths seen first only, up to
     48,000 cycles in all (every length from 1 to 300 bp fits); in the rare
-    case where the most common length is not among them, seqProf stops and
-    asks for `--len`.
+    case where the most common length is not among them, seqProf stops,
+    without writing anything, and asks for `--len`. When several lengths
+    are equally common, the longest one whose statistics were kept is
+    profiled.
   * `--mapq` (default 30), `--max-mm` (default 0.1: drop reads whose
     mismatches and indels exceed 10% of their aligned bases, probably
     misplaced), `--keep-dups`, `--keep-qcfail`. Secondary and supplementary

@@ -287,6 +287,28 @@ eq "  ... and counted as longer than --max-readlen" 1 "$(grep '    longer than -
 "$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --max-readlen 20 -o "$W/hc2" "$W/hclip.bam" 2> "$W/hc2.log"
 eq "--max-readlen 20 skips the 50 bp read too" 2 "$(grep '    longer than --max-readlen' "$W/hc2.log" | awk '{print $NF}')"
 
+# Statistics are kept for the lengths seen first, up to 48,000 cycles: of
+# 48 reads of 1000 to 1047 bp, those of 1000 to 1045 bp.  Reads of 1100 bp
+# come last.
+manylen() { # manylen N1100: the 48 reads, then N1100 reads of 1100 bp
+    echo "$HDR"
+    local i n
+    for i in $(seq 0 47); do n=$((1000+i)); sam "len$n" 0 chr1 $((i+1)) 60 ${n}M "${R1:$i:$n}" "$(printf 'I%.0s' $(seq $n))"; done
+    for i in $(seq 1 "$1"); do sam "len1100_$i" 0 chr1 $((800+i)) 60 1100M "${R1:$((799+i)):1100}" "$(printf 'I%.0s' $(seq 1100))"; done
+}
+manylen 2 > "$W/ml2.sam"; samtools view -b -o "$W/ml2.bam" "$W/ml2.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/ml2" "$W/ml2.bam" 2> "$W/ml2.log"
+eq "the most common length without statistics is an error" 1 $?
+grep -q "run seqProf again with --len 1100" "$W/ml2.log" && pass "  ... that asks for --len 1100" || fail "  ... that asks for --len 1100" "$(tail -n 1 "$W/ml2.log")"
+eq "  ... and writes nothing, not even the stats" "no no" \
+   "$([ -e "$W/ml2.stats.tsv" ] && echo yes || echo no) $([ -e "$W/ml2R1.txt" ] && echo yes || echo no)"
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --len 1100 -o "$W/ml2l" "$W/ml2.bam" 2> "$W/ml2l.log"
+eq "  ... and with --len 1100 the profile is written" "0 1100" "$? $(awk -F'\t' '$1=="."{n++} END{print n/2}' "$W/ml2lR1.txt")"
+manylen 1 > "$W/ml1.sam"; samtools view -b -o "$W/ml1.bam" "$W/ml1.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/ml1" "$W/ml1.bam" 2> "$W/ml1.log"
+eq "among equally common lengths, the longest with statistics is profiled" "0 1045" \
+   "$? $(awk -F'\t' '$1=="."{n++} END{print n/2}' "$W/ml1R1.txt")"
+
 #########################################################################
 group "variation mask"
 # 20 reads over position 1101; in 10 of them the base there is changed:

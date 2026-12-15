@@ -1401,6 +1401,35 @@ int main(int argc, char *argv[]){
     if(C.accepted>0 && (double)C.skipped[SK_MISMATCH]>0.01*(double)(C.accepted+C.skipped[SK_MISMATCH]))
         warnings.push_back("more than 1% of the reads were dropped for too many mismatches (--max-mm): misplaced reads, divergent reference, or very noisy data");
 
+    // The profile length of each read of the pair, chosen before anything is
+    // written, so that an error here leaves no partial output behind
+    int profLen[2]={0,0};
+    for(int m=0;m<2;m++){
+        const MateStats & ms=P.mates[m];
+        string rn=(m==0) ? "R1" : "R2";
+        if(ms.totalReads()==0) continue;
+        // the most common read length, or --len; among equally common
+        // lengths, one whose statistics were kept, then the longest
+        int L=opt.forcedLen;
+        if(L==0){
+            uint64_t best=0;
+            bool bestKept=false;
+            for(map<int,uint64_t>::const_iterator it=ms.nByLen.begin();it!=ms.nByLen.end();++it){
+                bool kept=ms.byLen.count(it->first)>0;
+                if(it->second>best || (it->second==best && (kept || !bestKept))){ best=it->second; bestKept=kept; L=it->first; }
+            }
+        }
+        if(!ms.nByLen.count(L)){
+            if(m==0){ cerr<<"Error: no "<<rn<<" read of length "<<L<<" (--len); nothing was written"<<endl; return 1; }
+        }else if(!ms.byLen.count(L)){
+            // only possible without --len, with very many distinct lengths
+            cerr<<"Error: "<<rn<<": the most common read length, "<<L<<"bp, first appeared after the statistics of "
+                <<ms.byLen.size()<<" other lengths had filled the memory set aside for them; nothing was written, run seqProf again with --len "<<L<<endl;
+            return 1;
+        }
+        profLen[m]=L;
+    }
+
     int written=0;
     ostringstream artFlags;
     string statsFile=opt.outPrefix+".stats.tsv";
@@ -1420,13 +1449,7 @@ int main(int argc, char *argv[]){
             else { cerr<<"\nR1: no first or single-end read passed the filters"<<endl; }
             continue;
         }
-        // Profile length: the most common read length, or --len
-        int L=opt.forcedLen;
-        if(L==0){
-            uint64_t best=0;
-            for(map<int,uint64_t>::const_iterator it=ms.nByLen.begin();it!=ms.nByLen.end();++it)
-                if(it->second>=best){ best=it->second; L=it->first; }
-        }
+        int L=(profLen[m]>0) ? profLen[m] : opt.forcedLen;
         map<int,LenStats*>::const_iterator itL=ms.byLen.find(L);
         cerr<<"\n"<<rn<<": "<<total<<" reads passed the filters, "<<ms.nByLen.size()<<" distinct length(s)"<<endl;
         {
@@ -1435,16 +1458,9 @@ int main(int argc, char *argv[]){
             if(un) cerr<<"  "<<un<<" read(s) of "<<nlen<<" length(s) counted only: the statistics of "<<ms.byLen.size()
                        <<" length(s) filled the memory set aside for them"<<endl;
         }
-        if(!ms.nByLen.count(L)){
-            if(m==0){ cerr<<"Error: no "<<rn<<" read of length "<<L<<" (--len)"<<endl; return 1; }
+        if(!ms.nByLen.count(L)){ // R2 only, R1 was an error above
             warnings.push_back(rn+": no read of length "+stringify(L)+" (--len), so no R2 profile");
             continue;
-        }
-        if(itL==ms.byLen.end()){
-            // only possible without --len, with very many distinct lengths
-            cerr<<"Error: "<<rn<<": the most common read length, "<<L<<"bp, first appeared after the statistics of "
-                <<ms.byLen.size()<<" other lengths had filled the memory set aside for them; run seqProf again with --len "<<L<<endl;
-            return 1;
         }
         const LenStats * ls=itL->second;
         uint64_t shorter=0, longer=0;
