@@ -48,6 +48,10 @@ using namespace BamTools;
 // FASTQ qualities run from 0 to 93 ('!' to '~').
 static const int MAXQ = 93;
 static const int NQ   = MAXQ+1;
+// art_illumina keeps its error probabilities in an array of 80
+// (HIGHEST_QUAL in empdist.h): a quality of 80 or more in a profile would be
+// read past its end, so the profiles never hold more than 79.
+static const int ART_MAXQ = 79;
 
 // Bases are coded 0..3 for A,C,G,T and 4 for anything else (N, IUPAC).
 static const char CODE2BASE[5] = {'A','C','G','T','N'};
@@ -143,17 +147,18 @@ struct MateStats {
 // Why reads were not used, in the order the filters are applied.
 enum SkipReason {
     SK_SECONDARY=0, SK_SUPPLEMENTARY, SK_QCFAIL, SK_DUPLICATE, SK_NOQUAL, SK_UNMAPPED,
-    SK_MAPQ, SK_NOREF, SK_NOALIGNED, SK_MISMATCH, SK_OUTSIDE, SK_NREASONS
+    SK_MAPQ, SK_NOREF, SK_BADCIGAR, SK_NOALIGNED, SK_MISMATCH, SK_OUTSIDE, SK_NREASONS
 };
 static const char * SKIPNAME[SK_NREASONS] = {
     "secondary alignment",
     "supplementary alignment",
     "failed QC (flag 0x200)",
     "duplicate (flag 0x400)",
-    "no sequence or no qualities",
+    "no sequence, no qualities, or a quality > 93",
     "unmapped",
     "mapping quality below --mapq",
     "contig absent from the reference FASTA",
+    "CIGAR and sequence lengths disagree",
     "no aligned base",
     "too many mismatches/indels (--max-mm)",
     "no aligned base in a trusted region"
@@ -486,12 +491,13 @@ public:
         // Walks the alignment once to find its end and to add the tallies.
         int64_t r=start; size_t i=0;
         bool tally=(opt.mask || opt.maxDepth>0);
+        bool cigarTooLong=false;
         for(size_t k=0;k<pr.cigar.size();k++){
             const CigarOp & op=pr.cigar[k];
             switch(op.Type){
             case 'M': case '=': case 'X':
                 for(uint32_t l=0;l<op.Length;l++,r++,i++){
-                    if(i>=pr.seq.size()) break;
+                    if(i>=pr.seq.size()){ cigarTooLong=true; break; }
                     if(inBed(r)){
                         pr.overlaps=true;
                         if(tally){ Site * s=site(r); if(s){ s->depth++; int b=base2code(pr.seq[i]); if(b<4) s->cnt[b]++; } }
@@ -518,9 +524,10 @@ public:
             }
         }
         pr.end=r;
-        if(i!=pr.seq.size()){
-            cerr<<"Warning: CIGAR and sequence length disagree for read "<<al.Name<<", skipped"<<endl;
-            cnt.skipped[SK_NOALIGNED]++;
+        if(cigarTooLong || i!=pr.seq.size()){
+            if(cnt.skipped[SK_BADCIGAR]<5)
+                cerr<<"Warning: CIGAR and sequence lengths disagree for read "<<al.Name<<", skipped"<<(cnt.skipped[SK_BADCIGAR]==4 ? " (further ones not reported)" : "")<<endl;
+            cnt.skipped[SK_BADCIGAR]++;
             return;
         }
         if(pr.end<=pr.start){ cnt.skipped[SK_NOALIGNED]++; return; }
@@ -676,6 +683,30 @@ static double phred(double p){ return -10.0*log10(p); }
 // it, |z|<=3, and gets its own observed rate otherwise).  Calibrated
 // qualities are thus left alone, rather than moved to a neighboring integer
 // by sampling noise.
+// Is m errors surprising when e are expected, at the level of a z-score of
+// zlim (one-sided tail 0.5*erfc(zlim/sqrt(2)))?  Exact Poisson tails when few
+// errors are expected, where the normal approximation would flag cells with
+// 2 errors for 0.1 expected; the normal approximation above that.
+static bool surprising(double m, double e, double zlim){
+    double alpha=0.5*erfc(zlim/sqrt(2.0));
+    if(e<=0) return m>0 && zlim<38;
+    if(e>100){
+        double z=(m-e)/sqrt(e);
+        return fabs(z)>zlim;
+    }
+    double tail=0;
+    if(m>=e){ // P(X>=m)
+        for(double k=m;;k++){
+            double t=exp(k*log(e)-e-lgamma(k+1));
+            tail+=t;
+            if(t<tail*1e-12 || k>m+10000) break;
+        }
+    }else{    // P(X<=m)
+        for(double k=0;k<=m;k++) tail+=exp(k*log(e)-e-lgamma(k+1));
+    }
+    return tail<alpha;
+}
+
 static int phredRound(double p){
     int q=(int)floor(phred(p)+0.5);
     return max(0,min(MAXQ,q));
@@ -690,24 +721,16 @@ static vector<int> recalibrationMap(const LenStats * ls, int L, int & changedQ){
         double eq=min(0.75,pow(10.0,-q/10.0));
         double pq=eq;
         int qq=q;
-        if(nq>0){
-            double E=nq*eq;
-            double z=(mq-E)/sqrt(max(1e-12,E*(1-eq)));
-            if(fabs(z)>3){ pq=(mq+0.5)/(nq+1.0); qq=phredRound(pq); if(qq!=q) changedQ++; }
+        if(nq>0 && surprising(mq,nq*eq,3)){
+            pq=(mq+0.5)/(nq+1.0); qq=phredRound(pq); if(qq!=q) changedQ++;
         }
         for(int c=0;c<L;c++){
             double n=ls->qBases[(size_t)c*NQ+q], mm=ls->qMism[(size_t)c*NQ+q];
             int qc=qq;
-            if(n>0){
-                double E=n*pq;
-                double z=(mm-E)/sqrt(max(1e-12,E*(1-pq)));
-                if(fabs(z)>4){
-                    // unlike the other cycles: keep the reported quality if
-                    // this cycle agrees with it, else use what it shows
-                    double E0=n*eq;
-                    double z0=(mm-E0)/sqrt(max(1e-12,E0*(1-eq)));
-                    qc=(fabs(z0)<=3) ? q : phredRound((mm+0.5)/(n+1.0));
-                }
+            if(n>0 && surprising(mm,n*pq,4)){
+                // unlike the other cycles: keep the reported quality if
+                // this cycle agrees with it, else use what it shows
+                qc=surprising(mm,n*eq,3) ? phredRound((mm+0.5)/(n+1.0)) : q;
             }
             m[(size_t)c*NQ+q]=qc;
         }
@@ -723,10 +746,11 @@ static vector<int> recalibrationMap(const LenStats * ls, int L, int & changedQ){
 // get data: a base never seen at a cycle gets the "." distribution of that
 // cycle, and a cycle without any data (only possible with --qual-from region)
 // gets the one of the nearest cycle that has some.
-static bool writeProfile(const string & fn, const LenStats * ls, int L, const vector<int> * recal, int & fallbacks, int & emptyCycles, uint64_t & merged){
+static bool writeProfile(const string & fn, const LenStats * ls, int L, const vector<int> * recal, int & fallbacks, int & emptyCycles, uint64_t & merged, uint64_t & capped){
     fallbacks=0;
     emptyCycles=0;
     merged=0;
+    capped=0;
     // histograms [cycle][row][q], recalibrated if asked
     vector< vector<uint64_t> > H((size_t)L*6, vector<uint64_t>(NQ,0));
     vector<uint64_t> tot((size_t)L*6,0);
@@ -738,6 +762,7 @@ static bool writeProfile(const string & fn, const LenStats * ls, int L, const ve
                 uint64_t n=ls->qcount[((size_t)c*5+b)*NQ+q];
                 if(n==0) continue;
                 int qq=recal ? (*recal)[(size_t)c*NQ+q] : q;
+                if(qq>ART_MAXQ){ qq=ART_MAXQ; capped+=n; }
                 H[(size_t)c*6+row][qq]+=n;
                 H[(size_t)c*6+0][qq]+=n;
                 tot[(size_t)c*6+row]+=n;
@@ -1011,7 +1036,7 @@ int main(int argc, char *argv[]){
         const RefVector & rv=in->reader.GetReferenceData();
         vector<string> names;
         for(size_t k=0;k<rv.size();k++){
-            names.push_back(rv[k].RefName);
+            names.push_back(rv[k].RefName+"\t"+stringify(rv[k].RefLength));
             in->gidOf.push_back(P.globalId(rv[k].RefName));
             if(P.bed.count(rv[k].RefName)){
                 // clip the trusted regions to the contig
@@ -1082,7 +1107,7 @@ int main(int argc, char *argv[]){
     cerr<<"  reads passing the filters:   "<<C.accepted<<endl;
     cerr<<"  reads skipped:"<<endl;
     for(int k=0;k<SK_NREASONS;k++)
-        if(C.skipped[k]) cerr<<"    "<<left<<setw(42)<<SKIPNAME[k]<<right<<C.skipped[k]<<endl;
+        if(C.skipped[k]) cerr<<"    "<<left<<setw(48)<<SKIPNAME[k]<<right<<C.skipped[k]<<endl;
     if(C.mapq255) cerr<<"  reads with MAPQ 255 (unavailable), kept: "<<C.mapq255<<endl;
     cerr<<"  reads with hard clips (kept, clipped cycles not counted): "<<C.hardClippedReads<<endl;
     cerr<<"  reads with soft clips: "<<C.softClippedReads<<", soft-clipped bases (never counted as errors): "<<C.softClippedBases<<endl;
@@ -1127,8 +1152,9 @@ int main(int argc, char *argv[]){
         map<int,LenStats*>::const_iterator itL=ms.byLen.find(L);
         cerr<<"\n"<<rn<<": "<<total<<" reads passed the filters, "<<ms.byLen.size()<<" distinct length(s)"<<endl;
         if(itL==ms.byLen.end() || itL->second->reads==0){
-            cerr<<"Error: no "<<rn<<" read of length "<<L<<" (--len)"<<endl;
-            return 1;
+            if(m==0){ cerr<<"Error: no "<<rn<<" read of length "<<L<<" (--len)"<<endl; return 1; }
+            warnings.push_back(rn+": no read of length "+stringify(L)+" (--len), so no R2 profile");
+            continue;
         }
         const LenStats * ls=itL->second;
         uint64_t shorter=0, longer=0;
@@ -1155,10 +1181,12 @@ int main(int argc, char *argv[]){
         }
         string pf=opt.outPrefix+rn+".txt";
         int fallbacks=0, emptyCycles=0;
-        uint64_t merged=0;
-        if(!writeProfile(pf,ls,L,opt.recal ? &rmap : 0,fallbacks,emptyCycles,merged)) return 1;
+        uint64_t merged=0, cappedQ=0;
+        if(!writeProfile(pf,ls,L,opt.recal ? &rmap : 0,fallbacks,emptyCycles,merged,cappedQ)) return 1;
         if(merged)
-            cerr<<"  "<<merged<<" quality value(s) rarer than ART's resolution (1e-6 of a row) merged into the quality below them"<<endl;
+            cerr<<"  "<<merged<<" profile entr"<<(merged==1 ? "y" : "ies")<<" (counted over all rows) rarer than ART's resolution (1e-6 of a row) merged into the quality below"<<endl;
+        if(cappedQ)
+            warnings.push_back(rn+": "+stringify(cappedQ)+" base(s) with a quality above "+stringify(ART_MAXQ)+" were written as "+stringify(ART_MAXQ)+", the highest quality art_illumina can handle");
         if(emptyCycles)
             warnings.push_back(rn+": "+stringify(emptyCycles)+" cycle(s) had no quality data and were given the distribution of the nearest cycle with data");
         written++;

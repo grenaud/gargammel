@@ -196,6 +196,13 @@ samtools view -b -o "$W/pair.bam" "$W/pair.sam" 2>/dev/null
 eq "paired: R2 profile written" yes "$( [ -s "$W/pR2.txt" ] && echo yes || echo no)"
 eq "paired: R2 cycle 1 is the last SEQ quality of the reverse mate" "19" "$(awk -F'\t' '$1=="." && $2==0 {print $3; exit}' "$W/pR2.txt")"
 
+# Qualities above 79 would be read past the end of art_illumina's table
+{ echo "$HDR"; sam hiq 0 chr1 101 60 10M "${R1:100:10}" "~~~~~~~~~~"; } > "$W/hiq.sam"
+samtools view -b -o "$W/hiq.bam" "$W/hiq.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/hq" "$W/hiq.bam" 2> "$W/hq.log"
+eq "Q93 written as 79, the highest art_illumina handles" 79 "$(awk -F'\t' '$1=="." && $2==0 {print $3; exit}' "$W/hqR1.txt")"
+grep -q "quality above 79" "$W/hq.log" && pass "  ... with a warning" || fail "  ... with a warning"
+
 #########################################################################
 group "variation mask"
 # 20 reads over position 1101; in 10 of them the base there is changed:
