@@ -183,6 +183,17 @@ printf '>chr3\nACGTACGT\n' >> "$W/fai/ref.fa"
 eq "a .fai missing a contig of the FASTA is ignored" 1 "$(grep -c 'does not match' "$W/fa.log")"
 
 #########################################################################
+group "numeric options"
+for o in "--mapq abc" "--mapq 30x" "--max-depth 1e3" "--len 0" "--max-mm none" "--mask-frac 2" "--mask-depth ten" "--max-readlen -5"; do
+    "$SP" -r "$W/ref.fa" -b "$W/chr1.bed" $o -o "$W/opt" "$W/hand.bam" > /dev/null 2> "$W/opt.log"
+    eq "$o is refused" 1 $?
+done
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --mapq 5 --max-depth 0 --max-mm 0.15 -o "$W/opt" "$W/hand.bam" > /dev/null 2> "$W/opt.log"
+eq "--mapq 5 --max-depth 0 accepted; the MAPQ 10 read is kept" "0 0" "$? $(grep -c 'mapping quality below' "$W/opt.log")"
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --mask-alt 0 --mask-depth -2 -o "$W/opt" "$W/hand.bam" > /dev/null 2> "$W/opt.log"
+eq "--mask-alt 0 and --mask-depth -2 are raised to 1, with a warning each" "0 2" "$? $(grep -c 'is taken as 1' "$W/opt.log")"
+
+#########################################################################
 group "empty BED"
 : > "$W/empty.bed"
 "$SP" -r "$W/ref.fa" -b "$W/empty.bed" -o "$W/n" "$W/hand.bam" 2> "$W/n.log"

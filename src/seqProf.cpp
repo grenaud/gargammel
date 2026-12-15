@@ -1077,6 +1077,15 @@ static bool parseInt(const char * s, long & v){
     v=x; return true;
 }
 
+// Whole-string floating point number; false on anything else (or nan/inf).
+static bool parseDouble(const char * s, double & v){
+    if(s==0 || *s=='\0') return false;
+    char * e=0; errno=0;
+    double x=strtod(s,&e);
+    if(errno!=0 || e==s || *e!='\0' || !(x==x) || x>1e300 || x<-1e300) return false;
+    v=x; return true;
+}
+
 static bool nextRecord(Input & in, bool checkSorted){
     in.has=in.reader.GetNextAlignment(in.al);
     if(!in.has) return false;
@@ -1170,16 +1179,41 @@ int main(int argc, char *argv[]){
             else { cerr<<"Error: --qual-from must be overlap, all or region"<<endl; return 1; }
             continue;
         }
-        if(a=="--len" && hasNext){ opt.forcedLen=atoi(argv[++i]); if(opt.forcedLen<=0){ cerr<<"Error: --len must be positive"<<endl; return 1; } continue; }
-        if(a=="--mapq" && hasNext){ opt.minMapq=atoi(argv[++i]); continue; }
-        if(a=="--max-mm" && hasNext){ opt.maxMismatchFrac=atof(argv[++i]); if(opt.maxMismatchFrac<0){ cerr<<"Error: --max-mm must be >= 0"<<endl; return 1; } continue; }
+        // numeric options: the whole argument must be a number
+        long lv=0; double dv=0;
+        if(a=="--len" && hasNext){
+            if(!parseInt(argv[++i],lv) || lv<=0 || lv>INT_MAX){ cerr<<"Error: --len must be a positive integer, not "<<argv[i]<<endl; return 1; }
+            opt.forcedLen=(int)lv; continue;
+        }
+        if(a=="--mapq" && hasNext){
+            if(!parseInt(argv[++i],lv) || lv<0 || lv>255){ cerr<<"Error: --mapq must be an integer from 0 to 255, not "<<argv[i]<<endl; return 1; }
+            opt.minMapq=(int)lv; continue;
+        }
+        if(a=="--max-mm" && hasNext){
+            if(!parseDouble(argv[++i],dv) || dv<0){ cerr<<"Error: --max-mm must be a number >= 0, not "<<argv[i]<<endl; return 1; }
+            opt.maxMismatchFrac=dv; continue;
+        }
         if(a=="--keep-dups"){ opt.keepDups=true; continue; }
         if(a=="--keep-qcfail"){ opt.keepQCfail=true; continue; }
         if(a=="--no-mask"){ opt.mask=false; continue; }
-        if(a=="--mask-depth" && hasNext){ opt.maskDepth=atoi(argv[++i]); if(opt.maskDepth<1) opt.maskDepth=1; continue; }
-        if(a=="--mask-frac" && hasNext){ opt.maskFrac=atof(argv[++i]); if(opt.maskFrac<=0 || opt.maskFrac>1){ cerr<<"Error: --mask-frac must be in (0,1]"<<endl; return 1; } continue; }
-        if(a=="--mask-alt" && hasNext){ opt.maskAlt=atoi(argv[++i]); if(opt.maskAlt<1) opt.maskAlt=1; continue; }
-        if(a=="--max-depth" && hasNext){ opt.maxDepth=atoi(argv[++i]); continue; }
+        if(a=="--mask-depth" && hasNext){
+            if(!parseInt(argv[++i],lv) || lv>INT_MAX || lv<INT_MIN){ cerr<<"Error: --mask-depth must be an integer, not "<<argv[i]<<endl; return 1; }
+            if(lv<1){ cerr<<"Warning: --mask-depth "<<lv<<" is taken as 1"<<endl; lv=1; }
+            opt.maskDepth=(int)lv; continue;
+        }
+        if(a=="--mask-frac" && hasNext){
+            if(!parseDouble(argv[++i],dv) || dv<=0 || dv>1){ cerr<<"Error: --mask-frac must be a number in (0,1], not "<<argv[i]<<endl; return 1; }
+            opt.maskFrac=dv; continue;
+        }
+        if(a=="--mask-alt" && hasNext){
+            if(!parseInt(argv[++i],lv) || lv>INT_MAX || lv<INT_MIN){ cerr<<"Error: --mask-alt must be an integer, not "<<argv[i]<<endl; return 1; }
+            if(lv<1){ cerr<<"Warning: --mask-alt "<<lv<<" is taken as 1"<<endl; lv=1; }
+            opt.maskAlt=(int)lv; continue;
+        }
+        if(a=="--max-depth" && hasNext){
+            if(!parseInt(argv[++i],lv) || lv<0 || lv>INT_MAX){ cerr<<"Error: --max-depth must be an integer >= 0 (0: no limit), not "<<argv[i]<<endl; return 1; }
+            opt.maxDepth=(int)lv; continue;
+        }
         if(a=="--no-damage"){ opt.noDamage=true; continue; }
         if(a=="--recal"){ opt.recal=true; continue; }
         if(a=="--max-readlen" && hasNext){
