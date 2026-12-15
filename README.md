@@ -479,9 +479,17 @@ profiles of `-sp` are left out, since gargammel uses none of them. Without
 `-ss` or `-1`, seqSim uses the HS25 profiles, where art_illumina picks one by
 read length. A few corner cases where art_illumina aborts or never finishes
 are handled rather than reproduced: an amplicon shorter than the read is
-skipped with a warning in single-end mode too, and a request for more
-deletions than a read has room for is not drawn. Such cases are rarer than
-one read in a billion at the default rates. art_illumina also reads past
+skipped with a warning in single-end mode too, a request for more
+deletions than a read has room for is not drawn, and when the indels drawn
+for a read leave its amplicon too short (more deletions than insertions on
+an amplicon about as long as the read, after art_illumina's own second
+draw), art_illumina stops with "the number of bases is not equal to the
+number of quality scores" while seqSim draws the indels again and says how
+many times it did so. From such a read on, the output has no art_illumina
+counterpart. A read or pair dropped for its Ns (`-nf`) is dropped before
+any such second draw, as art_illumina does, so the two stay in step there.
+These cases are rarer than one read in a billion at the default rates and
+with the amplicons adptSim writes. art_illumina also reads past
 the end of its error-rate table for quality scores of 80 and above, which
 take `-qs` shifts of about +40. seqSim uses 10^(-Q/10) there.
 

@@ -1186,7 +1186,7 @@ int main(int argc, char* argv[]){
     Read r1, r2;
     r1.init(read_len);
     r2.init(read_len);
-    long long nrec = 0, nreads = 0, nmasked = 0, nshort = 0;
+    long long nrec = 0, nreads = 0, nmasked = 0, nshort = 0, nredraw = 0;
     const string pad = "ACGT";
 
     while(reader.next(header, seq)){
@@ -1253,12 +1253,25 @@ int main(int argc, char* argv[]){
                 int s2 = get_indel(r2, rates2, read_len, rng);
                 if(read_len - s1 > L) s1 = get_indel_2(r1, rates1, read_len, rng);
                 if(read_len - s2 > L) s2 = get_indel_2(r2, rates2, read_len, rng);
-                // art_illumina aborts on a template that is still too short
-                while(read_len - s1 > L) s1 = get_indel_2(r1, rates1, read_len, rng);
-                while(read_len - s2 > L) s2 = get_indel_2(r2, rates2, read_len, rng);
-                ref2read(r1, amp, false, read_len - s1);
-                ref2read(r2, amp, true,  read_len - s2);
+                // a pair dropped for Ns is dropped here, before anything else
+                // is drawn, as art_illumina does
                 if(mask1 || mask2){ nmasked++; continue; }
+                // get_indel_2 can still give more deletions than insertions
+                // and a template too short for them.  art_illumina then
+                // builds the read from what there is, and stops with "the
+                // number of bases is not equal to the number of quality
+                // scores" unless that happens to be read_len bases; seqSim
+                // draws the indels again instead of stopping
+                ref2read(r1, amp, false, min(read_len - s1, L));
+                while((int)r1.seq.size() != read_len){
+                    s1 = get_indel_2(r1, rates1, read_len, rng); nredraw++;
+                    ref2read(r1, amp, false, min(read_len - s1, L));
+                }
+                ref2read(r2, amp, true, min(read_len - s2, L));
+                while((int)r2.seq.size() != read_len){
+                    s2 = get_indel_2(r2, rates2, read_len, rng); nredraw++;
+                    ref2read(r2, amp, true, min(read_len - s2, L));
+                }
 
                 draw_quals(r1, prof1, read_len, rng);
                 draw_quals(r2, prof2, read_len, rng);
@@ -1283,9 +1296,13 @@ int main(int argc, char* argv[]){
                 int s1 = (read_len == L) ? get_indel_2(r1, rates1, read_len, rng)
                                          : get_indel(r1, rates1, read_len, rng);
                 if(s1 < 0 && read_len - s1 > L) s1 = get_indel_2(r1, rates1, read_len, rng);
-                while(read_len - s1 > L) s1 = get_indel_2(r1, rates1, read_len, rng);
-                ref2read(r1, amp, false, read_len - s1);
                 if(mask1){ nmasked++; continue; }
+                // (see the paired-end case: art_illumina would stop here)
+                ref2read(r1, amp, false, min(read_len - s1, L));
+                while((int)r1.seq.size() != read_len){
+                    s1 = get_indel_2(r1, rates1, read_len, rng); nredraw++;
+                    ref2read(r1, amp, false, min(read_len - s1, L));
+                }
 
                 draw_quals(r1, prof1, read_len, rng);
                 add_errors(r1, rng);
@@ -1310,6 +1327,9 @@ int main(int argc, char* argv[]){
         if(nmasked) cerr << ", " << nmasked << " dropped for Ns";
         if(nshort)  cerr << ", " << nshort << " sequences too short";
         cerr << endl;
+        if(nredraw)
+            cerr << "seqSim: " << nredraw << " indel draw(s) left a template too short for the read and were redrawn;"
+                 << " art_illumina stops with an error on these, so from the first one on the reads differ from what it would give" << endl;
         cerr << "seqSim: quality profile: " << prof1.desc;
         if(paired) cerr << " / " << prof2.desc;
         cerr << endl;
