@@ -75,8 +75,9 @@ endif
 
 # Statically linked binaries, for copying to a machine that does not have the
 # same shared libraries, or for a cluster where they cannot be installed.  This
-# builds everything the ordinary way first, then relinks the six programs in
+# builds everything the ordinary way first, then relinks the eight programs in
 # src/ and art_illumina against the static libc, libstdc++, libz and libgsl.
+# static-noart does the same without ART (nothing is downloaded).
 # libgab and bamtools are linked from their .a archives either way, so only the
 # system libraries change.
 #
@@ -92,6 +93,14 @@ static: all
 	@echo ""
 	@echo "Static binaries:"
 	@for b in src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof src/seqSim src/seqProf art_src_MountRainier/art_illumina; do \
+		if file $$b 2>/dev/null | grep -q 'statically linked'; then echo "  ok      $$b"; else echo "  DYNAMIC $$b"; fi; \
+	done
+
+static-noart: noart
+	$(MAKE) -C src static
+	@echo ""
+	@echo "Static binaries:"
+	@for b in src/fragSim src/deamSim src/adptSim src/fasta2fastas src/damage_patterns2prof src/mapDamage2prof src/seqSim src/seqProf; do \
 		if file $$b 2>/dev/null | grep -q 'statically linked'; then echo "  ok      $$b"; else echo "  DYNAMIC $$b"; fi; \
 	done
 
@@ -112,4 +121,4 @@ test: all
 	bash tests/run_tests.sh $(TESTARGS)
 
 
-.PHONY: all noart art static test
+.PHONY: all noart art static static-noart test

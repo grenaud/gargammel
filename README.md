@@ -95,14 +95,17 @@ In the main directory, simply type
   make 
 
 This should install bamtools (C++ library to read/write BAM files) and ART (Illumina read simulator),
-and build seqSim, gargammel's own re-implementation of the part of ART it uses
-(see the section on seqSim below).
+and build the eight programs in `src/`: fragSim, deamSim, adptSim,
+fasta2fastas, damage_patterns2prof and mapDamage2prof, seqSim (gargammel's
+own re-implementation of the part of ART it uses, see the section on seqSim
+below) and seqProf (which builds quality profiles from your own data).
 
 To build everything except ART, so that nothing is downloaded from Dropbox and
 gargammel.pl uses seqSim, type
 
   make noart
 
+and `make art` to add ART later.
 seqSim on its own needs only a C++11 compiler and zlib: `make -C src seqSim`
 (`make -C src seqSim STATIC=1` for a static binary).
 
@@ -113,14 +116,15 @@ where you cannot install libraries, type
 
   make static
 
-instead. This builds everything as above, then relinks the seven programs in
-`src/` and `art_illumina` against the static libc, libstdc++, libz and libgsl,
-so that they have no shared library dependencies at all:
+instead (or `make static-noart` without ART). This builds everything as
+above, then relinks the eight programs in `src/` and `art_illumina` against
+the static libc, libstdc++, libz and libgsl, so that they have no shared
+library dependencies at all:
 
     $ ldd src/fragSim
     	not a dynamic executable
 
-The eight binaries are then self-contained; `gargammel.pl` itself is a Perl
+The nine binaries (eight without ART) are then self-contained; `gargammel.pl` itself is a Perl
 script and still needs perl. The simulated reads are unaffected: a static build
 gives the same output as an ordinary one, seed for seed.
 
@@ -151,6 +155,11 @@ It takes a few seconds (about ten on a desktop machine), writes everything
 to a temporary directory and needs no data beyond what is in this
 repository.
 
+seqProf has tests of its own, which need samtools (and use art_illumina
+when it is built):
+
+  bash tests/test_seqProf.sh
+
 To run a single group of tests, or to keep the temporary directory around to
 look at what was produced:
 
@@ -170,11 +179,14 @@ simulate the in vivo process by which ancient DNA fragments are retrieved:
 
 Finally, the simulated raw Illumina reads are sent to ART to add sequencing errors and corresponding quality scores.
 
-seqSim can replace the last two steps (adptSim and ART) with a single program
-that writes the same reads; see the section on seqSim below and
-`gargammel.pl --sim`.
-
-Separately, seqProf builds an ART quality profile from your own aligned reads, see "Building a sequencing-error profile from your own data" below.
+* seqSim can replace the last two steps (adptSim and ART) with a single
+  program that writes the same reads; see the section on seqSim below and
+  `gargammel.pl --sim`.
+* seqProf builds an ART quality profile from your own aligned reads (with
+  `src/makeTrustedBed.py` to prepare the regions it trusts), which
+  `gargammel.pl --profile-prefix` then uses in place of a built-in `-ss`
+  profile; see "Building a sequencing-error profile from your own data"
+  below.
 
 Input description:
 -------------------------------------------------------------------------------------
