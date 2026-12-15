@@ -177,7 +177,7 @@ static bool has_gz_suffix(const string& s){
 
 class FastaReader {
 public:
-    explicit FastaReader(const string& spec) : buf(1<<20), bpos(0), blen(0), eof(false) {
+    explicit FastaReader(const string& spec) : name(spec), buf(1<<20), bpos(0), blen(0), eof(false) {
         int fd = parse_fd_spec(spec, false);
         if(fd >= 0){
             int d = dup(fd);
@@ -211,6 +211,7 @@ public:
     }
 
 private:
+    string name;
     gzFile gz;
     vector<char> buf;
     size_t bpos, blen;
@@ -222,9 +223,18 @@ private:
         if(n < 0){
             int errnum = 0;
             const char* m = gzerror(gz, &errnum);
-            fatal(string("cannot read input: ")+(m ? m : "unknown error"));
+            fatal("cannot read input "+name+": "+(m ? m : "unknown error"));
         }
-        if(n == 0){ eof = true; bpos = blen = 0; return false; }
+        if(n == 0){
+            // zlib ends a gzip stream cut short like a complete one, but
+            // leaves Z_BUF_ERROR ("unexpected end of file") behind
+            int errnum = Z_OK;
+            const char* m = gzerror(gz, &errnum);
+            if(errnum != Z_OK)
+                fatal("the input "+name+" is truncated or corrupt ("+(m ? m : "gzip error")+
+                      "): it ends in the middle of a gzip stream");
+            eof = true; bpos = blen = 0; return false;
+        }
         blen = (size_t)n; bpos = 0;
         return true;
     }

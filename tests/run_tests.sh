@@ -1277,6 +1277,16 @@ test_seqSim() {
     eq "-c 30 writes 30 read pairs per fragment" 60000 "$(fq_count "$W/ss_t31.fq.gz")"
     rm -f "$W"/ss_t[13][12].fq.gz
 
+    # --- broken input ----------------------------------------------------
+    head -c 3000 "$FR.gz" > "$W/ss_trunc.fa.gz"
+    run ss-trunc "$prog" -ss HS25 -l 75 --seed 11 -o "$W/ss_trunc" "$W/ss_trunc.fa.gz"
+    ne "a truncated gzipped input is an error" 0 "$RC"
+    if grep -q 'truncated' "$W/ss-trunc.err"; then
+	pass "which says the input is truncated"
+    else
+	fail "which says the input is truncated" "$(lasterr ss-trunc)"
+    fi
+
     # --- single end -------------------------------------------------------
     run ss-se "$prog" -ss HS25 -l 75 --seed 11 -o "$W/ss_se" "$FR"
     ok "a single-end run completes" "$RC" "$(lasterr ss-se)"
