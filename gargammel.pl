@@ -82,6 +82,18 @@ sub seedArg{
   return " ".$flag." ".(($seed + $seedcounter) % 4294967291)." ";
 }
 
+# A word for the shell: unchanged when it is made only of characters the
+# shell leaves alone (so that --mock stays readable), single-quoted otherwise.
+# Every file name and user-given value that goes into a command goes
+# through it, so that names with spaces or quotes work.
+sub shq{
+  my ($w) = @_;
+  return "''" if($w eq "");
+  return $w if($w =~ m{^[A-Za-z0-9_./,:=+\@%-]+$});
+  $w =~ s/'/'\\''/g;
+  return "'".$w."'";
+}
+
 sub runcmd{
   my ($cmdtorun) = @_;
 
@@ -244,8 +256,8 @@ sub profileLength{
 sub qualityArgs{
   my ($sys, @files) = @_;
   if(@files){
-    my $a = " -1 ".$files[0];
-    $a .= " -2 ".$files[1] if(scalar(@files) > 1);
+    my $a = " -1 ".shq($files[0]);
+    $a .= " -2 ".shq($files[1]) if(scalar(@files) > 1);
     return $a;
   }
   return " -ss ".$sys;
@@ -262,7 +274,7 @@ sub fileExists{
 
 sub isZipped{
   my ($fileToTest) = @_;
-  if(runcmdReturnOutput("gzip -t ".$fileToTest) eq "0"){
+  if(runcmdReturnOutput("gzip -t ".shq($fileToTest)) eq "0"){
     return 1;
   }else{
     return 0;
@@ -1005,7 +1017,7 @@ foreach my $fafile (@arrayofFilesbact){
   }
 
   if(!(-f $fafile.".fai")){
-    my $cmd = "samtools faidx $fafile";
+    my $cmd = "samtools faidx ".shq($fafile);
     runcmdforce($cmd);
   }else{
     print STDERR "Found bacterial contaminant indx ".$fafile.".fai\n";
@@ -1085,7 +1097,7 @@ foreach my $fafile (@arrayofFilescont){
 
 
   if(!(-f $fafile.".fai")){
-    my $cmd = "samtools faidx $fafile";
+    my $cmd = "samtools faidx ".shq($fafile);
     runcmdforce($cmd);
   }else{
     print STDERR "Found present-day human contamination index ".$fafile.".fai\n";
@@ -1220,7 +1232,7 @@ if ($compE>0) {			#if we have endogenous material
   foreach my $fafile (@arrayofFilesendo) {
     print STDERR "Found endogenous file  ".$fafile."\n";
     if (!(-f $fafile.".fai")) {
-      my $cmd = "samtools faidx $fafile";
+      my $cmd = "samtools faidx ".shq($fafile);
       runcmdforce($cmd);
     } else {
       print STDERR "Found endogenous index ".$fafile.".fai\n";
@@ -1586,13 +1598,13 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
     }
 
     if ($diploidMode) {
-      my $cmd1="".$fragsim.seedArg("--seed")." -tag e1_".$i." -n ".$numberOfFragmentsE1;
+      my $cmd1="".shq($fragsim).seedArg("--seed")." -tag e1_".$i." -n ".$numberOfFragmentsE1;
 
       $cmd1 .= " -m ".$minsize." ";
       $cmd1 .= " -M ".$maxsize." ";
 
       if (defined $misince) {
-	$cmd1 .= " --comp ".$misince." ";
+	$cmd1 .= " --comp ".shq($misince)." ";
 	$cmd1 .= " --dist ".$distmis." ";
       }
 
@@ -1602,13 +1614,13 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 
 
       if (defined $filefragsize) {
-	$cmd1 .= " -s ".$filefragsize." ";
+	$cmd1 .= " -s ".shq($filefragsize)." ";
       } else {
 	if (defined $filefragfreqsize) {
-	  $cmd1 .= " -f ".$filefragfreqsize." ";
+	  $cmd1 .= " -f ".shq($filefragfreqsize)." ";
 	} else {
 	  if (defined $loc) {
-	    $cmd1 .= " --loc ".$loc." --scale ".$scale." ";
+	    $cmd1 .= " --loc ".shq($loc)." --scale ".shq($scale)." ";
 	  } else {
 	    $cmd1 .= " -l ".$fraglength;
 	  }
@@ -1620,18 +1632,18 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 	$cmd1 .= " -uniq ";
       }
 
-      $cmd1 .= "  ".$arrayofFilesendo[0]." |gzip ";
+      $cmd1 .= "  ".shq($arrayofFilesendo[0])." |gzip ";
       if($firstCmdFrag){
 	$cmd1 .= " > ";
 	$firstCmdFrag=0;
       }else{
 	$cmd1 .= " >> "
       }
-      $cmd1 .= "  ".$outputprefix.".e.fa.gz";
+      $cmd1 .= "  ".shq($outputprefix.".e.fa.gz")."";
 
       runcmd($cmd1);
 
-      my $cmd2="".$fragsim.seedArg("--seed")." -tag e2_".$i." -n ".$numberOfFragmentsE2;
+      my $cmd2="".shq($fragsim).seedArg("--seed")." -tag e2_".$i." -n ".$numberOfFragmentsE2;
 
       $cmd2 .= " -m ".$minsize." ";
       $cmd2 .= " -M ".$maxsize." ";
@@ -1641,13 +1653,13 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
       }
 
       if (defined $filefragsize) {
-	$cmd2 .= " -s ".$filefragsize." ";
+	$cmd2 .= " -s ".shq($filefragsize)." ";
       } else {
 	if (defined $filefragfreqsize) {
-	  $cmd2 .= " -f ".$filefragfreqsize." ";
+	  $cmd2 .= " -f ".shq($filefragfreqsize)." ";
 	} else {
 	  if (defined $loc) {
-	    $cmd2 .= " --loc ".$loc." --scale ".$scale." ";
+	    $cmd2 .= " --loc ".shq($loc)." --scale ".shq($scale)." ";
 	  } else {
 	    $cmd2 .= " -l ".$fraglength." ";
 	  }
@@ -1658,13 +1670,13 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 	$cmd2 .= " -uniq ";
       }
 
-      $cmd2.=" ".$arrayofFilesendo[1]." |gzip >> ".$outputprefix.".e.fa.gz";
+      $cmd2.=" ".shq($arrayofFilesendo[1])." |gzip >> ".shq($outputprefix.".e.fa.gz")."";
       runcmd($cmd2);
 
       #haploid mode
     } else {
 
-      my $cmd1="".$fragsim.seedArg("--seed")." -tag e -n ".$numberOfFragmentsE1;
+      my $cmd1="".shq($fragsim).seedArg("--seed")." -tag e -n ".$numberOfFragmentsE1;
 
       $cmd1 .= " -m ".$minsize." ";
       $cmd1 .= " -M ".$maxsize." ";
@@ -1679,30 +1691,30 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 
 
       if (defined $misince) {
-	$cmd1 .= " --comp ".$misince." ";
+	$cmd1 .= " --comp ".shq($misince)." ";
 	$cmd1 .= " --dist ".$distmis." ";
       }
 
       if (defined $filefragsize) {
-	$cmd1 .= " -s ".$filefragsize." ";
+	$cmd1 .= " -s ".shq($filefragsize)." ";
       } else {
 	if (defined $filefragfreqsize) {
-	  $cmd1 .= " -f ".$filefragfreqsize." ";
+	  $cmd1 .= " -f ".shq($filefragfreqsize)." ";
 	} else {
 	  if (defined $loc) {
-	    $cmd1 .= " --loc ".$loc." --scale ".$scale." ";
+	    $cmd1 .= " --loc ".shq($loc)." --scale ".shq($scale)." ";
 	  } else {
 	    $cmd1 .= " -l ".$fraglength." ";
 	  }
 	}
       }
-      $cmd1 .= "  ".$arrayofFilesendo[0]." | gzip > ".$outputprefix.".e.fa.gz";
+      $cmd1 .= "  ".shq($arrayofFilesendo[0])." | gzip > ".shq($outputprefix.".e.fa.gz")."";
       runcmd($cmd1);
 
     }
   }				#end for each cell
 } else {
-  my $cmd1="touch ".$outputprefix.".e.fa.gz";
+  my $cmd1="touch ".shq($outputprefix.".e.fa.gz")."";
   runcmd($cmd1);
 }
 
@@ -1710,7 +1722,7 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 if ($#arrayofFilescont != -1 && $numberOfFragmentsC>0) {
 
   for (my $i=0;$i<=$#arrayofFilescont;$i++) {
-    my $cmd1="".$fragsim.seedArg("--seed")." -tag c".($i+1)." -n ".$arrayofFilescontToExtract[$i];
+    my $cmd1="".shq($fragsim).seedArg("--seed")." -tag c".($i+1)." -n ".$arrayofFilescontToExtract[$i];
 
     $cmd1 .= " -m ".$minsize." ";
     $cmd1 .= " -M ".$maxsize." ";
@@ -1720,18 +1732,18 @@ if ($#arrayofFilescont != -1 && $numberOfFragmentsC>0) {
     }
 
     if (defined $misincc) {
-      $cmd1 .= " --comp ".$misincc." ";
+      $cmd1 .= " --comp ".shq($misincc)." ";
       $cmd1 .= " --dist ".$distmis." ";
     }
 
     if (defined $filefragsize) {
-      $cmd1 .= " -s ".$filefragsize." ";
+      $cmd1 .= " -s ".shq($filefragsize)." ";
     } else {
       if (defined $filefragfreqsize) {
-	$cmd1 .= " -f ".$filefragfreqsize." ";
+	$cmd1 .= " -f ".shq($filefragfreqsize)." ";
       }else{
 	if (defined $loc) {
-	  $cmd1 .= " --loc ".$loc." --scale ".$scale." ";
+	  $cmd1 .= " --loc ".shq($loc)." --scale ".shq($scale)." ";
 	} else {
 	  $cmd1 .= " -l ".$fraglength." ";
 	}
@@ -1740,25 +1752,25 @@ if ($#arrayofFilescont != -1 && $numberOfFragmentsC>0) {
     if($uniq){
       $cmd1 .= " -uniq ";
     }
-    $cmd1 .= "  ".$arrayofFilescont[$i]." | gzip ";
+    $cmd1 .= "  ".shq($arrayofFilescont[$i])." | gzip ";
     if($i==0){
       $cmd1 .= " >  ";
     }else{
       $cmd1 .= " >> ";
     }
 
-    $cmd1.="".$outputprefix.".c.fa.gz";
+    $cmd1.="".shq($outputprefix.".c.fa.gz")."";
     runcmd($cmd1);
   }
 } else {
-  my $cmd1="touch ".$outputprefix.".c.fa.gz";
+  my $cmd1="touch ".shq($outputprefix.".c.fa.gz")."";
   runcmd($cmd1);
 }
 
 #SELECTING BACTERIAL FRAGMENTS
 if ($#arrayofFilesbact != -1 && $numberOfFragmentsB>0) {
   for (my $i=0;$i<=$#arrayofFilesbact;$i++) {
-    my $cmd1="".$fragsim.seedArg("--seed")." -tag b".($i+1)." -n ".$arrayofFilesbactToExtract[$i];
+    my $cmd1="".shq($fragsim).seedArg("--seed")." -tag b".($i+1)." -n ".$arrayofFilesbactToExtract[$i];
 
     $cmd1 .= " -m ".$minsize." ";
     $cmd1 .= " -M ".$maxsize." ";
@@ -1768,17 +1780,17 @@ if ($#arrayofFilesbact != -1 && $numberOfFragmentsB>0) {
     }
 
     if (defined $misincb) {
-      $cmd1 .= " --comp ".$misincb." ";
+      $cmd1 .= " --comp ".shq($misincb)." ";
     }
 
     if (defined $filefragsize) {
-      $cmd1 .= " -s ".$filefragsize." ";
+      $cmd1 .= " -s ".shq($filefragsize)." ";
     } else {
       if (defined $filefragfreqsize) {
-	$cmd1 .= " -f ".$filefragfreqsize." ";
+	$cmd1 .= " -f ".shq($filefragfreqsize)." ";
       }else{
 	if (defined $loc) {
-	  $cmd1 .= " --loc ".$loc." --scale ".$scale." ";
+	  $cmd1 .= " --loc ".shq($loc)." --scale ".shq($scale)." ";
 	} else {
 	  $cmd1 .= " -l ".$fraglength." ";
 	}
@@ -1787,17 +1799,17 @@ if ($#arrayofFilesbact != -1 && $numberOfFragmentsB>0) {
     if($uniq){
       $cmd1 .= " -uniq ";
     }
-    $cmd1 .= "  ".$arrayofFilesbact[$i]." | gzip ";
+    $cmd1 .= "  ".shq($arrayofFilesbact[$i])." | gzip ";
     if($i==0){
       $cmd1 .= " >  ";
     }else{
       $cmd1 .= " >> ";
     }
-    $cmd1 .= " ".$outputprefix.".b.fa.gz";
+    $cmd1 .= " ".shq($outputprefix.".b.fa.gz")."";
     runcmd($cmd1);
   }
 } else {
-  my $cmd1="touch ".$outputprefix.".b.fa.gz";
+  my $cmd1="touch ".shq($outputprefix.".b.fa.gz")."";
   runcmd($cmd1);
 }
 
@@ -1818,33 +1830,33 @@ if( (defined $matfilenonmeth)
     ||
     (@mapdamagee) ){
 
-  my $cmde="".$deamsim.seedArg("--seed")." ";
+  my $cmde="".shq($deamsim).seedArg("--seed")." ";
   if( (defined $matfilee) ){
-    $cmde .= " -matfile ".$matfilee." ";
+    $cmde .= " -matfile ".shq($matfilee)." ";
   }
 
   if( (defined $matfilenonmeth) ){
-    $cmde .= " -matfilenonmeth ".$matfilenonmeth." ";
+    $cmde .= " -matfilenonmeth ".shq($matfilenonmeth)." ";
   }
 
   if( (defined $matfilemeth) ){
-    $cmde .= " -matfilemeth    ".$matfilemeth." ";
+    $cmde .= " -matfilemeth    ".shq($matfilemeth)." ";
   }
 
   if( (defined $briggse) ){
-    $cmde .= " ".$damageopt." ".$briggse." ";
+    $cmde .= " ".$damageopt." ".shq($briggse)." ";
   }
 
   if( (@mapdamagee) ){
-    $cmde .= " -mapdamage ".$mapdamagee[0]." ".$mapdamagee[1]." ";
+    $cmde .= " -mapdamage ".shq($mapdamagee[0])." ".shq($mapdamagee[1])." ";
   }
 
-  $cmde.=" ".$outputprefix.".e.fa.gz  | gzip > ".$outputprefix."_d.fa.gz";
+  $cmde.=" ".shq($outputprefix.".e.fa.gz")."  | gzip > ".shq($outputprefix."_d.fa.gz")."";
   runcmd($cmde);
 }else{
 
   #no deamination on the endogenous
-  my $cmde= "gzip -c -d  ".$outputprefix.".e.fa.gz  | gzip > ".$outputprefix."_d.fa.gz";
+  my $cmde= "gzip -c -d  ".shq($outputprefix.".e.fa.gz")."  | gzip > ".shq($outputprefix."_d.fa.gz")."";
   runcmd($cmde);
 
 }
@@ -1861,33 +1873,33 @@ if( (defined $matfilenonmeth)
     ||
     (@mapdamageb) ){
 
-  my $cmdb="".$deamsim.seedArg("--seed")." ";
+  my $cmdb="".shq($deamsim).seedArg("--seed")." ";
   if( (defined $matfileb) ){
-    $cmdb .= " -matfile ".$matfileb." ";
+    $cmdb .= " -matfile ".shq($matfileb)." ";
   }
 
 
   if( (defined $matfilenonmeth) ){
-    $cmdb .= " -matfilenonmeth ".$matfilenonmeth." ";
+    $cmdb .= " -matfilenonmeth ".shq($matfilenonmeth)." ";
   }
 
   if( (defined $matfilemeth) ){
-    $cmdb .= " -matfilemeth    ".$matfilemeth." ";
+    $cmdb .= " -matfilemeth    ".shq($matfilemeth)." ";
   }
 
   if( (defined $briggsb) ){
-    $cmdb .= " ".$damageopt." ".$briggsb." ";
+    $cmdb .= " ".$damageopt." ".shq($briggsb)." ";
   }
 
   if( (@mapdamageb) ){
-    $cmdb .= " -mapdamage ".$mapdamageb[0]." ".$mapdamageb[1]." ";
+    $cmdb .= " -mapdamage ".shq($mapdamageb[0])." ".shq($mapdamageb[1])." ";
   }
 
-  $cmdb.=" ".$outputprefix.".b.fa.gz  |gzip >> ".$outputprefix."_d.fa.gz";
+  $cmdb.=" ".shq($outputprefix.".b.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
   runcmd($cmdb);
 }else{
   #no deamination on the bacteria
-  my $cmdb= "gzip -c -d  ".$outputprefix.".b.fa.gz  | gzip >> ".$outputprefix."_d.fa.gz";
+  my $cmdb= "gzip -c -d  ".shq($outputprefix.".b.fa.gz")."  | gzip >> ".shq($outputprefix."_d.fa.gz")."";
   runcmd($cmdb);
 }
 
@@ -1911,33 +1923,33 @@ if( (defined $matfilenonmeth)
     ||
     (@mapdamagec) ){
 
-  my $cmdc="".$deamsim.seedArg("--seed")." ";
+  my $cmdc="".shq($deamsim).seedArg("--seed")." ";
   if( (defined $matfilec) ){
-    $cmdc .= " -matfile ".$matfilec." ";
+    $cmdc .= " -matfile ".shq($matfilec)." ";
   }
 
   if( (defined $matfilenonmeth) ){
-    $cmdc .= " -matfilenonmeth ".$matfilenonmeth." ";
+    $cmdc .= " -matfilenonmeth ".shq($matfilenonmeth)." ";
   }
 
   if( (defined $matfilemeth) ){
-    $cmdc .= " -matfilemeth    ".$matfilemeth." ";
+    $cmdc .= " -matfilemeth    ".shq($matfilemeth)." ";
   }
 
   if( (defined $briggsc) ){
-    $cmdc .= " ".$damageopt." ".$briggsc." ";
+    $cmdc .= " ".$damageopt." ".shq($briggsc)." ";
   }
 
   if( (@mapdamagec) ){
-    $cmdc .= " -mapdamage ".$mapdamagec[0]." ".$mapdamagec[1]." ";
+    $cmdc .= " -mapdamage ".shq($mapdamagec[0])." ".shq($mapdamagec[1])." ";
   }
 
-  $cmdc.=" ".$outputprefix.".c.fa.gz  |gzip >> ".$outputprefix."_d.fa.gz";
+  $cmdc.=" ".shq($outputprefix.".c.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
   runcmd($cmdc);
 }else{
 
   #no deamination on the contaminant
-  my $cmdec= "gzip -c -d  ".$outputprefix.".c.fa.gz  | gzip >> ".$outputprefix."_d.fa.gz";
+  my $cmdec= "gzip -c -d  ".shq($outputprefix.".c.fa.gz")."  | gzip >> ".shq($outputprefix."_d.fa.gz")."";
   runcmd($cmdec);
 
 }
@@ -1950,20 +1962,20 @@ if($sim eq "art"){
 #                      #
 ########################
 
-my $cmdad =     "".$adptsim.seedArg("--seed")." ";
-$cmdad   .= " -f ".$adapterF." ";
-$cmdad   .= " -s ".$adapterR." ";
-$cmdad   .= " -l ".$readlength." ";
+my $cmdad =     "".shq($adptsim).seedArg("--seed")." ";
+$cmdad   .= " -f ".shq($adapterF)." ";
+$cmdad   .= " -s ".shq($adapterR)." ";
+$cmdad   .= " -l ".shq($readlength)." ";
 #The amplicons are written gzipped straight away: adptSim compresses a .gz
 #destination itself and the art_illumina shipped with gargammel reads a gzipped
 #reference, so the file never has to exist uncompressed and there is no gzip
 #pass over it once art is done.
 if($se){
-  $cmdad .= " -arts ".$outputprefix."_a.fa.gz";
+  $cmdad .= " -arts ".shq($outputprefix."_a.fa.gz")."";
 }else{
-  $cmdad .= " -artp ".$outputprefix."_a.fa.gz";
+  $cmdad .= " -artp ".shq($outputprefix."_a.fa.gz")."";
 }
-$cmdad .= "  ".$outputprefix."_d.fa.gz";
+$cmdad .= "  ".shq($outputprefix."_d.fa.gz")."";
 runcmd($cmdad);
 
 ########################
@@ -1972,14 +1984,14 @@ runcmd($cmdad);
 #                      #
 ########################
 
-my $cmdsq="".$artprog.seedArg("-rs").qualityArgs($ss, @profilefiles)." -amp -na ";
+my $cmdsq="".shq($artprog).seedArg("-rs").qualityArgs($ss, @profilefiles)." -amp -na ";
 if($se){
   $cmdsq .= "    ";
 }else{
   $cmdsq .= " -p ";
 }
-$cmdsq .= " -i ".$outputprefix."_a.fa.gz ";
-$cmdsq .= " -l ".$readlength." ";
+$cmdsq .= " -i ".shq($outputprefix."_a.fa.gz")." ";
+$cmdsq .= " -l ".shq($readlength)." ";
 $cmdsq .= " -c 1 ";
 $cmdsq .= " -qs  ".$qs." ";
 $cmdsq .= " -qs2 ".$qs2." ";
@@ -1995,7 +2007,7 @@ if($noindel){
 #times the compression time for about 8% off the file, which is a poor trade
 #for output that is usually fed straight into a mapper.
 $cmdsq .= " -gzl 4 ";
-$cmdsq .= " -o ".$outputprefix."_s";
+$cmdsq .= " -o ".shq($outputprefix."_s")."";
 runcmd($cmdsq);
 
 print STDERR "Amplicons handed to art available here: ".$outputprefix."_a.fa.gz\n";
@@ -2012,13 +2024,13 @@ print STDERR "Amplicons handed to art available here: ".$outputprefix."_a.fa.gz\
 #fragments directly, so no amplicon file is written.  It takes its two seeds
 #in the order adptSim and art take theirs, so that for the same --seed both
 #--sim choices give the same reads.
-my $cmdss  = "".$seqsimprog.seedArg("--adptseed").seedArg("--seed").qualityArgs($ss, @profilefiles)." ";
-$cmdss .= " -f ".$adapterF." ";
-$cmdss .= " -s ".$adapterR." ";
+my $cmdss  = "".shq($seqsimprog).seedArg("--adptseed").seedArg("--seed").qualityArgs($ss, @profilefiles)." ";
+$cmdss .= " -f ".shq($adapterF)." ";
+$cmdss .= " -s ".shq($adapterR)." ";
 if(!$se){
   $cmdss .= " -p ";
 }
-$cmdss .= " -l ".$readlength." ";
+$cmdss .= " -l ".shq($readlength)." ";
 $cmdss .= " -c 1 ";
 $cmdss .= " -qs  ".$qs." ";
 $cmdss .= " -qs2 ".$qs2." ";
@@ -2026,8 +2038,8 @@ if($noindel){
   $cmdss .= " -ir 0 -dr 0 -ir2 0 -dr2 0 ";
 }
 $cmdss .= " -gzl 4 ";
-$cmdss .= " -o ".$outputprefix."_s";
-$cmdss .= "  ".$outputprefix."_d.fa.gz";
+$cmdss .= " -o ".shq($outputprefix."_s")."";
+$cmdss .= "  ".shq($outputprefix."_d.fa.gz")."";
 runcmd($cmdss);
 
 }

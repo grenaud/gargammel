@@ -36,6 +36,9 @@ Unreleased
 * A FASTA file in `bact/` that is not in `bact/list` receives no fragments. gargammel.pl now prints a warning naming it, instead of ignoring it silently.
 * Two debugging `print` lines that wrote every list/file comparison to standard output were removed.
 
+### gargammel.pl: file names with spaces
+* File names and other values given on the command line (input directory and its FASTA files, `-o`, `--profile-prefix`, `-s`, `-f`, `-matfile`, `-mapdamage`...) are shell-quoted in the commands gargammel.pl runs, so names with spaces or quotes work. A name that needs no quoting is printed as is, so `--mock` output is unchanged for ordinary names.
+
 1.2.1
 -------------------------------------------------------------------------------------
 

@@ -1747,6 +1747,34 @@ test_gargammel() {
 	fail "--noindel changes the reads" "no fastq in $W"
     fi
 
+    # --- file names with spaces and quotes ------------------------------------
+    # every file name goes into the commands shell-quoted, and single-quoted
+    # only when it needs to be, so that --mock stays readable.  Two copies of
+    # the input made the same way, so that they list their files in the same
+    # order: one in a directory with a space in its name, one without.
+    local QIN="$W/in put" QOUT="$W/out dir" QPLAIN="$W/inplain"
+    mkdir -p "$QIN" "$QPLAIN" "$QOUT"
+    cp -r "$IN/endo" "$IN/cont" "$IN/bact" "$QIN/"
+    cp -r "$IN/endo" "$IN/cont" "$IN/bact" "$QPLAIN/"
+    run garg-q-mock perl "$prog" --mock $SEEDARGS --seed 31337 -o "$QOUT/it's a run" "$QIN"
+    ok "--mock runs with a space in the input directory and a space and a quote in -o" "$RC" "$(lasterr garg-q-mock)"
+    if grep -qF "'$QOUT/it'\\''s a run_d.fa.gz'" "$W/garg-q-mock.err" && grep -qF "'$QIN/endo/endo.1.fa'" "$W/garg-q-mock.err"; then
+	pass "  ... and quotes those file names in the commands"
+    else
+	fail "  ... and quotes those file names in the commands" "$(grep -m1 'running cmd.*fragSim' "$W/garg-q-mock.err")"
+    fi
+    if grep -qF "running cmd $SRCDIR/fragSim --seed" "$W/garg-q-mock.err" && ! grep -q "'-l'\\|'40'" "$W/garg-q-mock.err"; then
+	pass "  ... and nothing else"
+    else
+	fail "  ... and nothing else" "$(grep -m1 'running cmd.*fragSim' "$W/garg-q-mock.err")"
+    fi
+    run garg-q-real perl "$prog" $SEEDARGS --seed 31337 -o "$QOUT/it's a run" "$QIN"
+    ok "a simulation with a space in the input directory and a space and a quote in -o runs" "$RC" "$(lasterr garg-q-real)"
+    run garg-q-plain perl "$prog" $SEEDARGS --seed 31337 -o "$W/qplain" "$QPLAIN"
+    eq "  ... and gives the reads of the same simulation without them" \
+       "$(gzip -cd "$W/qplain_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/qplain_s2.fq.gz" 2>/dev/null | md5sum)" \
+       "$(gzip -cd "$QOUT/it's a run_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$QOUT/it's a run_s2.fq.gz" 2>/dev/null | md5sum)"
+
     # --- -ss: every system of art_illumina, for either --sim ---------------
     local sims="" sm sy rl0 nok nbad
     [ -n "$HAVEART" ] && sims="art"
@@ -1886,6 +1914,17 @@ test_gargammel() {
 	    pass "--sim $sm --profile-prefix hands -1/-2 to the simulator, and the read length of the profiles"
 	else
 	    fail "--sim $sm --profile-prefix hands -1/-2 to the simulator, and the read length of the profiles" "$(lasterr garg-pp-mock-$sm)"
+	fi
+    done
+    # a profile prefix with a space in it
+    mkdir -p "$W/prof dir"
+    cp "$W/myprofR1.txt" "$W/prof dir/my profR1.txt"; cp "$W/myprofR2.txt" "$W/prof dir/my profR2.txt"
+    for sm in $sims; do
+	run garg-pp-q-$sm perl "$prog" --mock --sim $sm --profile-prefix "$W/prof dir/my prof" $PP -o "$W/ppm" "$IN"
+	if [ "$RC" -eq 0 ] && grep -qF -- "-1 '$W/prof dir/my profR1.txt' -2 '$W/prof dir/my profR2.txt'" "$W/garg-pp-q-$sm.err"; then
+	    pass "--sim $sm --profile-prefix with a space in it: the profiles are quoted"
+	else
+	    fail "--sim $sm --profile-prefix with a space in it: the profiles are quoted" "$(lasterr garg-pp-q-$sm)"
 	fi
     done
     run garg-pp-ss perl "$prog" --mock --profile-prefix "$W/myprof" -ss HS25 $PP -o "$W/ppm" "$IN"
