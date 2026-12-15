@@ -329,32 +329,34 @@ disk in between:
 
     src/fragSim -n 1000000 -f src/sizefreq.size.gz --seed 1 ref.fa \
      | src/deamSim -damage 0.024,0.36,0.0097,0.68 --seed 2 /dev/stdin \
-     | src/adptSim -l 75 -artp /dev/stdout --seed 3 /dev/stdin \
-     | art_src_MountRainier/art_illumina -ss HS25 -amp -na -p -l 75 -c 1 -rs 4 \
-        -i - --fq1 sim_s1.fq.gz --fq2 sim_s2.fq.gz
+     | src/seqSim -ss HS25 -p -l 75 --adptseed 3 --seed 4 -i - \
+        --fq1 sim_s1.fq.gz --fq2 sim_s2.fq.gz
 
 That is the whole pipeline: fragSim draws the fragments, deamSim damages them,
-adptSim adds the adapters and splits each fragment into the two mates, and
-art_illumina adds the sequencing errors and the quality scores. The result is
-`sim_s1.fq.gz` and `sim_s2.fq.gz`, exactly what gargammel.pl would have
-produced for a single source.
+and seqSim adds the adapters, splits each fragment into the two mates and adds
+the sequencing errors and the quality scores. The result is `sim_s1.fq.gz` and
+`sim_s2.fq.gz`, exactly what gargammel.pl would have produced for a single
+source. No ART is needed (see the section on seqSim below).
 
-This uses ART's art_illumina, which `make art` builds; seqSim does the last
-two stages in one, without ART, and gives the same reads (see the section on
-seqSim below).
+The older way of doing the last stage, with adptSim followed by ART's
+art_illumina (which `make art` builds), gives the same reads for the same
+seeds:
+
+    ... | src/adptSim -l 75 -artp /dev/stdout --seed 3 /dev/stdin \
+     | art_src_MountRainier/art_illumina -ss HS25 -amp -na -p -l 75 -c 1 -rs 4 \
+        -i - --fq1 sim_s1.fq.gz --fq2 sim_s2.fq.gz
 
 `ref.fa` needs a `ref.fa.fai` next to it, which `samtools faidx ref.fa`
 creates. Give each program its own `--seed` (`-rs` for art) if you want the run
 to be reproducible; see the section on reproducible simulations. deamSim and
 adptSim read their input as `/dev/stdin` rather than `-`.
 
-For a single-end run, ask adptSim for one read per fragment and drop `-p`:
+For a single-end run, drop `-p` and name the output file (seqSim writes
+`sim_s.fq.gz`; `-gz` compresses it):
 
     src/fragSim -n 1000000 -l 45 --seed 1 ref.fa \
      | src/deamSim -damage 0.024,0.36,0.0097,0.68 --seed 2 /dev/stdin \
-     | src/adptSim -l 75 -arts /dev/stdout --seed 3 /dev/stdin \
-     | art_src_MountRainier/art_illumina -ss HS25 -amp -na -l 75 -c 1 -rs 4 \
-        -i - -o - | gzip -c > sim_s.fq.gz
+     | src/seqSim -ss HS25 -l 75 --adptseed 3 --seed 4 -i - -gz -o sim_s
 
 ### Keeping the intermediate files with tee
 
@@ -368,14 +370,12 @@ one without interrupting the flow:
      | tee >(gzip -c > sim.e.fa.gz) \
      | src/deamSim -damage 0.024,0.36,0.0097,0.68 --seed 2 /dev/stdin \
      | tee >(gzip -c > sim_d.fa.gz) \
-     | src/adptSim -l 75 -artp /dev/stdout --seed 3 /dev/stdin \
-     | tee >(gzip -c > sim_a.fa.gz) \
-     | art_src_MountRainier/art_illumina -ss HS25 -amp -na -p -l 75 -c 1 -rs 4 \
-        -i - --fq1 sim_s1.fq.gz --fq2 sim_s2.fq.gz
+     | src/seqSim -ss HS25 -p -l 75 --adptseed 3 --seed 4 -i - \
+        --fq1 sim_s1.fq.gz --fq2 sim_s2.fq.gz
 
 This writes the same files gargammel.pl leaves behind (`.e.fa.gz` the
-fragments, `_d.fa.gz` the damaged fragments, `_a.fa.gz` the amplicons handed to
-art) and the reads are unchanged: a `tee` only copies the stream. Keep the ones
+fragments and `_d.fa.gz` the damaged fragments; with `--sim art` there is also
+an `_a.fa.gz` with the amplicons handed to ART) and the reads are unchanged: a `tee` only copies the stream. Keep the ones
 you need and drop the rest; comparing `sim.e.fa.gz` with `sim_d.fa.gz` position
 by position, for instance, gives you the exact set of deaminated bases.
 
