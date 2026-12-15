@@ -36,6 +36,7 @@
  */
 
 #include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -47,10 +48,14 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <new>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -60,8 +65,18 @@ using namespace std;
 
 static const char* SEQSIM_VERSION = "1.0";
 
+// The output files opened and not yet closed: after an error they hold only
+// part of the reads, which fatal() says.
+static vector<string> g_open_outputs;
+
 static void fatal(const string& msg){
     cerr << "seqSim: error: " << msg << endl;
+    if(!g_open_outputs.empty()){
+        cerr << "seqSim: the output written so far is incomplete and should be deleted:";
+        for(size_t i=0; i<g_open_outputs.size(); i++)
+            cerr << " " << (g_open_outputs[i] == "-" ? string("(standard output)") : g_open_outputs[i]);
+        cerr << endl;
+    }
     exit(1);
 }
 
@@ -169,6 +184,19 @@ static int parse_fd_spec(const string& spec, bool for_write){
     long v = strtol(num, &endp, 10);
     if(endp == num || *endp != '\0' || v < 0 || v > 1000000) return -1;
     return (int)v;
+}
+
+// an existing file that is neither a regular file nor a directory (a device,
+// a FIFO, a socket), or a descriptor: -o uses it as the output itself
+static bool special_target(const string& spec){
+    if(parse_fd_spec(spec, true) >= 0) return true;
+    struct stat st;
+    if(stat(spec.c_str(), &st) != 0) return false;
+    return !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode);
+}
+static bool char_device(const string& spec){
+    struct stat st;
+    return stat(spec.c_str(), &st) == 0 && S_ISCHR(st.st_mode);
 }
 
 static bool has_gz_suffix(const string& s){
@@ -298,6 +326,7 @@ public:
             if(fd < 0) fatal("cannot open output file "+spec+": "+strerror(errno));
         }
         buf.reserve(gz ? GZBLOCK : PLAINBUF);
+        g_open_outputs.push_back(spec);
     }
 
     bool is_open() const { return fd >= 0; }
@@ -315,6 +344,8 @@ public:
         }
         if(::close(fd) != 0) fatal("cannot close "+name+": "+strerror(errno));
         fd = -1;
+        for(size_t i=0; i<g_open_outputs.size(); i++)
+            if(g_open_outputs[i] == name){ g_open_outputs.erase(g_open_outputs.begin() + i); break; }
     }
 
 private:
@@ -334,14 +365,14 @@ private:
         memset(&zs, 0, sizeof(zs));
         // windowBits 15+16: a gzip header and trailer around raw deflate
         if(deflateInit2(&zs, lvl, Z_DEFLATED, 15+16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
-            fatal("deflateInit2 failed");
+            throw runtime_error("zlib could not start compressing (deflateInit2 failed)");
         string out;
         out.resize(deflateBound(&zs, (uLong)in.size()));
         zs.next_in   = (Bytef*)in.data();
         zs.avail_in  = (uInt)in.size();
         zs.next_out  = (Bytef*)&out[0];
         zs.avail_out = (uInt)out.size();
-        if(deflate(&zs, Z_FINISH) != Z_STREAM_END) fatal("deflate failed");
+        if(deflate(&zs, Z_FINISH) != Z_STREAM_END){ deflateEnd(&zs); throw runtime_error("zlib could not compress a block (deflate failed)"); }
         out.resize(zs.total_out);
         deflateEnd(&zs);
         return out;
@@ -383,7 +414,14 @@ private:
         block->swap(buf);
         buf.reserve(GZBLOCK);
         int lvl = level;
-        pending.push_back(async(launch::async, [block, lvl](){ return deflate_block(*block, lvl); }));
+        try{
+            pending.push_back(async(launch::async, [block, lvl](){ return deflate_block(*block, lvl); }));
+        }catch(const system_error&){
+            // no thread to be had: compress this block here, in order
+            while(!pending.empty()) write_pending_front();
+            string z = deflate_block(*block, lvl);
+            raw_write(z.data(), z.size());
+        }
     }
 };
 
@@ -963,6 +1001,8 @@ static void usage(ostream& os){
 "  Output:\n"
 "    -o [prefix]        Write [prefix].fq (single-end) or [prefix]1.fq and [prefix]2.fq\n"
 "                       (paired-end), with .gz appended when compressing; -o - is stdout\n"
+"                       (single-end). A prefix that is a device or a FIFO is written to\n"
+"                       as it is: -o /dev/null discards the reads, single- or paired-end\n"
 "    --fq1 [file]       Write the (first) reads to [file] instead; - is stdout\n"
 "    --fq2 [file]       Write the second reads to [file] instead\n"
 "    -gz                Compress the output with gzip\n"
@@ -1010,7 +1050,7 @@ static bool parse_double(const char* s, double& v){
     return e != s && *e == '\0' && errno == 0;
 }
 
-int main(int argc, char* argv[]){
+static int seqsim_main(int argc, char* argv[]){
     string adapterF = "AGATCGGAAGAGCACACGTCTGAACTCCAGTCACCGATTCGATCTCGTATGCCGTCTTCTGCTTG";
     string adapterR = "AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGTAGATCTCGGTGGTCGCCGTATCATTT";
     bool amplicon = false;
@@ -1057,7 +1097,7 @@ int main(int argc, char* argv[]){
         else if(a == "-s"){ NEXTARG(); adapterR = argv[i]; adapterGiven = true; }
         else if(a == "-l" || a == "--len"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv <= 0 || lv > 100000) fatal("-l needs a positive read length"); read_len = (int)lv; }
         else if(a == "-p" || a == "--paired"){ paired = true; }
-        else if(a == "-c" || a == "--rcount"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv < 0) fatal("-c needs a non-negative integer"); read_count = lv; }
+        else if(a == "-c" || a == "--rcount"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv < 0) fatal("-c needs a non-negative integer"); if(lv > LONG_MAX/2) fatal("-c is too large"); read_count = lv; }
         else if(a == "-ss" || a == "--seqSys"){ NEXTARG(); seqsys = argv[i]; }
         else if(a == "-1" || a == "--qprof1"){ NEXTARG(); qprof1 = argv[i]; }
         else if(a == "-2" || a == "--qprof2"){ NEXTARG(); qprof2 = argv[i]; }
@@ -1178,13 +1218,19 @@ int main(int argc, char* argv[]){
         if(parse_fd_spec(outprefix, true) == 1){
             if(paired) fatal("-o - cannot carry both reads of a pair on stdout; use --fq1/--fq2");
             out1 = "-";
+        }else if(special_target(outprefix)){
+            // -o /dev/null, a FIFO, a terminal...: written to as it is, no
+            // suffix; only /dev/null-like devices can take both reads
+            if(paired && !char_device(outprefix))
+                fatal("-o "+outprefix+" is not a regular file: paired-end reads need --fq1 and --fq2");
+            out1 = outprefix;
         }else{
             out1 = paired ? outprefix+"1.fq"+gzsfx : outprefix+".fq"+gzsfx;
         }
     }
     if(paired && out2.empty()){
         if(outprefix.empty() || parse_fd_spec(outprefix, true) == 1) fatal("paired-end reads need --fq2 (or -o [prefix])");
-        out2 = outprefix+"2.fq"+gzsfx;
+        out2 = special_target(outprefix) ? outprefix : outprefix+"2.fq"+gzsfx;
     }
     OutSink sink1, sink2;
     sink1.open(out1, gzout, gzlevel, threads);
@@ -1351,4 +1397,19 @@ int main(int argc, char* argv[]){
         cerr << endl;
     }
     return 0;
+}
+
+int main(int argc, char* argv[]){
+    // errors thrown rather than reported through fatal(): out of memory, no
+    // thread for -t, zlib failing in a compression thread
+    try{
+        return seqsim_main(argc, argv);
+    }catch(const bad_alloc&){
+        fatal("out of memory");
+    }catch(const system_error& e){
+        fatal(string("system error: ")+e.what());
+    }catch(const exception& e){
+        fatal(e.what());
+    }
+    return 1;
 }

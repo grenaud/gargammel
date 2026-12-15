@@ -1275,17 +1275,29 @@ test_seqSim() {
        "$(md5sum < "$W/ss_t11.fq.gz") $(md5sum < "$W/ss_t12.fq.gz")" \
        "$(md5sum < "$W/ss_t31.fq.gz") $(md5sum < "$W/ss_t32.fq.gz")"
     eq "-c 30 writes 30 read pairs per fragment" 60000 "$(fq_count "$W/ss_t31.fq.gz")"
-    rm -f "$W"/ss_t[13][12].fq.gz
+    # no thread to be had (ulimit -u 1): the blocks are deflated in place
+    bash -c "ulimit -u 1 2>/dev/null; exec \"$prog\" -q -ss HS25 -p -l 150 -c 30 --seed 3 -gzl 1 -t 3 -o \"$W/ss_t4\" \"$FR\"" \
+	>/dev/null 2>"$W/ss-t4.err"
+    eq "when no thread can be started, -t 3 still writes the same bytes" \
+       "$(md5sum < "$W/ss_t11.fq.gz") $(md5sum < "$W/ss_t12.fq.gz")" \
+       "$(md5sum < "$W/ss_t41.fq.gz" 2>/dev/null) $(md5sum < "$W/ss_t42.fq.gz" 2>/dev/null)"
+    rm -f "$W"/ss_t[134][12].fq.gz
 
-    # --- broken input ----------------------------------------------------
+    # --- broken input, outputs that are not files, limits ------------------
     head -c 3000 "$FR.gz" > "$W/ss_trunc.fa.gz"
     run ss-trunc "$prog" -ss HS25 -l 75 --seed 11 -o "$W/ss_trunc" "$W/ss_trunc.fa.gz"
     ne "a truncated gzipped input is an error" 0 "$RC"
-    if grep -q 'truncated' "$W/ss-trunc.err"; then
-	pass "which says the input is truncated"
+    if grep -q 'truncated' "$W/ss-trunc.err" && grep -q 'incomplete' "$W/ss-trunc.err"; then
+	pass "which says the input is truncated and the output incomplete"
     else
-	fail "which says the input is truncated" "$(lasterr ss-trunc)"
+	fail "which says the input is truncated and the output incomplete" "$(lasterr ss-trunc)"
     fi
+    run ss-null "$prog" -ss HS25 -p -l 75 --seed 11 -o /dev/null "$FR"
+    ok "-o /dev/null takes the reads, paired-end too" "$RC" "$(lasterr ss-null)"
+    run ss-nullse "$prog" -ss HS25 -l 75 -gzl 1 --seed 11 -o /dev/null "$FR"
+    ok "and single-end, compressed" "$RC" "$(lasterr ss-nullse)"
+    run ss-bigc "$prog" -ss HS25 -p -l 75 -c 9223372036854775807 --seed 11 -o "$W/ss_bigc" "$FR"
+    ne "a -c that would overflow the read counter is refused" 0 "$RC"
 
     # --- single end -------------------------------------------------------
     run ss-se "$prog" -ss HS25 -l 75 --seed 11 -o "$W/ss_se" "$FR"
