@@ -319,6 +319,11 @@ my $qs2=0;
 #the rates were never actually applied due to a bug in art's set_rate().
 my $noindel=0;
 
+#Threads seqSim compresses its output files on (seqSim -t); the reads are the
+#same whatever the number.  art_illumina has no such option.
+my $threads=2;
+my $threadsGiven;
+
 
 sub usage
 {
@@ -463,6 +468,10 @@ sub usage
 	                                \t  art    adptSim, then ART's art_illumina (built with 'make art');
 	                                \t         given the same --seed it writes the same reads as seqsim
 
+	--threads [int]                 \tThreads seqSim uses to compress each output file (seqSim -t,
+	                                \tDefault: ".$threads."); the reads are the same whatever the number.
+	                                \tIgnored with --sim art.
+
 	--seed  [int]                   \tSeed the random number generators so that a run is exactly reproducible.
 	                                \tEach sub-program (fragSim, deamSim, adptSim, art or seqSim) receives its own
 	                                \tseed derived from this one. (Default: seeded from the clock)
@@ -556,7 +565,7 @@ my $methyl;
 my $dirWithChr = $ARGV[$#ARGV];
 
 usage() if ( @ARGV < 1 or
-	     ! GetOptions('help|?' => \$help, 'mock' => \$mock, 'methyl' => \$methyl, 'uniq' => \$uniq, 'se' => \$se, 'ss=s' => \$ss, 'distmis=i' => \$distmis, 'misince=s' => \$misince,'misincb=s' => \$misincb,'misincc=s' => \$misincc, 'comp=s' => \$comp,'mapdamage=s{2}' => \@mapdamage, 'mapdamagee=s{2}' => \@mapdamagee, 'mapdamageb=s{2}' => \@mapdamageb, 'mapdamagec=s{2}' => \@mapdamagec,'matfile=s' => \$matfile, 'damage=s' => \$briggs, 'damagelegacy' => \$damagelegacy,'matfilee=s' => \$matfilee,'matfilenonmeth=s' => \$matfilenonmeth, ,'matfilemeth=s' => \$matfilemeth, 'damagee=s' => \$briggse,'matfileb=s' => \$matfileb, 'damageb=s' => \$briggsb,'matfilec=s' => \$matfilec, 'damagec=s' => \$briggsc,'o=s' => \$outputprefix, 'n=i' => \$numberOfFragments,'l=i' => \$fraglength, 's=s' => \$filefragsize, 'f=s' => \$filefragfreqsize, 'loc=s' => \$loc, 'fa=s' => \$fa, 'sa=s' => \$sa, 'rl=s' => \$rl, 'scale=s' => \$scale, 'c=f' => \$coverage, 'minsize=i' => \$minsize,'maxsize=i' => \$maxsize,'qs=i' => \$qs,'qs2=i' => \$qs2, 'seed=i' => \$seed, 'noindel' => \$noindel, 'sim=s' => \$sim, 'profile-prefix=s' => \$profileprefix)
+	     ! GetOptions('help|?' => \$help, 'mock' => \$mock, 'methyl' => \$methyl, 'uniq' => \$uniq, 'se' => \$se, 'ss=s' => \$ss, 'distmis=i' => \$distmis, 'misince=s' => \$misince,'misincb=s' => \$misincb,'misincc=s' => \$misincc, 'comp=s' => \$comp,'mapdamage=s{2}' => \@mapdamage, 'mapdamagee=s{2}' => \@mapdamagee, 'mapdamageb=s{2}' => \@mapdamageb, 'mapdamagec=s{2}' => \@mapdamagec,'matfile=s' => \$matfile, 'damage=s' => \$briggs, 'damagelegacy' => \$damagelegacy,'matfilee=s' => \$matfilee,'matfilenonmeth=s' => \$matfilenonmeth, ,'matfilemeth=s' => \$matfilemeth, 'damagee=s' => \$briggse,'matfileb=s' => \$matfileb, 'damageb=s' => \$briggsb,'matfilec=s' => \$matfilec, 'damagec=s' => \$briggsc,'o=s' => \$outputprefix, 'n=i' => \$numberOfFragments,'l=i' => \$fraglength, 's=s' => \$filefragsize, 'f=s' => \$filefragfreqsize, 'loc=s' => \$loc, 'fa=s' => \$fa, 'sa=s' => \$sa, 'rl=s' => \$rl, 'scale=s' => \$scale, 'c=f' => \$coverage, 'minsize=i' => \$minsize,'maxsize=i' => \$maxsize,'qs=i' => \$qs,'qs2=i' => \$qs2, 'seed=i' => \$seed, 'noindel' => \$noindel, 'sim=s' => \$sim, 'profile-prefix=s' => \$profileprefix, 'threads=i' => \$threadsGiven)
           or defined $help );
 
 my $damageopt = $damagelegacy ? "-damagelegacy" : "-damage";
@@ -583,6 +592,16 @@ if($sim eq "seqsim"){
   }
 }else{
   die "--sim must be seqsim or art, not ".$sim."\n";
+}
+
+if( defined $threadsGiven ){
+  if($threadsGiven < 1){
+    die "--threads must be at least 1, not ".$threadsGiven."\n";
+  }
+  $threads = $threadsGiven;
+  if($sim eq "art"){
+    warn "--threads is ignored with --sim art: art_illumina compresses its output on one thread\n";
+  }
 }
 
 if( defined $seed ){
@@ -2043,6 +2062,7 @@ if($noindel){
   $cmdss .= " -ir 0 -dr 0 -ir2 0 -dr2 0 ";
 }
 $cmdss .= " -gzl 4 ";
+$cmdss .= " -t ".$threads." ";
 $cmdss .= " -o ".shq($outputprefix."_s")."";
 $cmdss .= "  ".shq($outputprefix."_d.fa.gz")."";
 runcmd($cmdss);

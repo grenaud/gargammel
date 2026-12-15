@@ -499,6 +499,11 @@ gargammel.pl picks the last stage with `--sim`:
 seqSim takes its seeds in the order adptSim and art take theirs, so a run
 with `--seed` gives the same reads with either choice.
 
+`--threads N` (default 2) is handed to seqSim as `-t N`, the number of
+threads compressing each output file; the reads are the same whatever the
+number. art_illumina compresses on one thread, so `--threads` is ignored with
+`--sim art`.
+
 On its own, the one-line pipeline above becomes:
 
     src/fragSim -n 1000000 -f src/sizefreq.size.gz --seed 1 ref.fa \

@@ -30,6 +30,7 @@ Unreleased
 * `--sim seqsim` runs seqSim on `_d.fa.gz` in place of adptSim and art_illumina, and writes no `_a.fa.gz`. `--sim art` keeps the previous pipeline.
 * `seqsim` is the default (see above).
 * For the same `--seed` both give the same reads, including with `--noindel`, `-qs`/`-qs2` and `-se`.
+* `--threads N` (default 2, at least 1) is passed to seqSim as `-t N`, the threads that compress each output file; the reads do not depend on it. It is ignored, with a warning, with `--sim art`.
 
 ### gargammel.pl: every -ss system, and your own profiles
 * `-ss` accepts all eleven systems of art_illumina and seqSim: GA1, HS10, HSXn, MinS (single-end only) and NS50 as well as GA2, HS20, HS25, HSXt, MSv1 and MSv3, with either `--sim`. The longest read length is the longest profile of the system, for single- and paired-end reads alike (GA2 and HS25 single-end reads were limited to 50bp and 125bp before, although art_illumina takes 75bp and 150bp). Without `-rl`, GA1 and MinS use their longest read length instead of the default 75bp.

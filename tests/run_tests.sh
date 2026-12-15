@@ -1870,6 +1870,38 @@ test_gargammel() {
     run garg-sim-bad perl "$prog" --mock --sim foo $SEEDARGS -o "$W/simbad" "$IN"
     ne "an unknown --sim is refused" 0 "$RC"
 
+    # --threads: seqSim -t, 2 by default; the reads do not depend on it
+    if grep 'src/seqSim ' "$W/garg-sim-mock.err" | grep -q -- ' -t 2 '; then
+	pass "seqSim is given -t 2 by default"
+    else
+	fail "seqSim is given -t 2 by default" "$(grep 'src/seqSim ' "$W/garg-sim-mock.err")"
+    fi
+    run garg-thr-mock perl "$prog" --mock --threads 4 $SEEDARGS --seed 31337 -o "$W/thrmock" "$IN"
+    if [ "$RC" -eq 0 ] && grep 'src/seqSim ' "$W/garg-thr-mock.err" | grep -q -- ' -t 4 '; then
+	pass "--mock shows --threads 4 as seqSim -t 4"
+    else
+	fail "--mock shows --threads 4 as seqSim -t 4" "$(lasterr garg-thr-mock)"
+    fi
+    run garg-thr0 perl "$prog" --mock --threads 0 $SEEDARGS -o "$W/thr0" "$IN"
+    ne "--threads 0 is refused" 0 "$RC"
+    run garg-thr1 perl "$prog" --threads 1 $SEEDARGS --seed 31337 -o "$W/thr1" "$IN"
+    run garg-thr4 perl "$prog" --threads 4 $SEEDARGS --seed 31337 -o "$W/thr4" "$IN"
+    eq "--threads 1 and --threads 4 give the same reads, compressed the same" \
+       "$(cat "$W/thr1_s1.fq.gz" 2>/dev/null | md5sum) $(cat "$W/thr1_s2.fq.gz" 2>/dev/null | md5sum)" \
+       "$(cat "$W/thr4_s1.fq.gz" 2>/dev/null | md5sum) $(cat "$W/thr4_s2.fq.gz" 2>/dev/null | md5sum)"
+    eq "  ... and the reads of the default --threads 2" \
+       "$(gzip -cd "$W/seed1_s1.fq.gz" | md5sum) $(gzip -cd "$W/seed1_s2.fq.gz" | md5sum)" \
+       "$(gzip -cd "$W/thr4_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/thr4_s2.fq.gz" 2>/dev/null | md5sum)"
+    if [ -n "$HAVEART" ]; then
+	run garg-thr-art perl "$prog" --mock --sim art --threads 4 $SEEDARGS -o "$W/thrart" "$IN"
+	if [ "$RC" -eq 0 ] && grep -q 'ignored with --sim art' "$W/garg-thr-art.err" \
+		&& ! grep 'art_illumina' "$W/garg-thr-art.err" | grep -q -- ' -t '; then
+	    pass "--sim art ignores --threads, with a warning"
+	else
+	    fail "--sim art ignores --threads, with a warning" "$(lasterr garg-thr-art)"
+	fi
+    fi
+
     run garg-ss1 perl "$prog" --sim seqsim $SEEDARGS --seed 31337 -o "$W/ss1" "$IN"
     ok "a paired-end simulation with --sim seqsim runs" "$RC" "$(lasterr garg-ss1)"
     if [ -s "$W/ss1_s1.fq.gz" ] && [ -s "$W/ss1_s2.fq.gz" ] && is_gzip "$W/ss1_s1.fq.gz"; then
