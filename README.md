@@ -773,11 +773,17 @@ values seqProf printed, e.g.:
     art_src_MountRainier/art_illumina -1 myrunR1.txt -2 myrunR2.txt \
         -ir 9e-05 -dr 0.00011 -ir2 0.00015 -dr2 0.00023 -p -l 150 ...
 
-gargammel.pl itself only offers the built-in profiles (`-ss`); to use yours
-in a gargammel simulation, run its last step yourself: gargammel.pl prints
-each command it runs, and in the art_illumina one, `-ss [system]` is replaced
-by `-1 myrunR1.txt -2 myrunR2.txt` (`-1` alone for single-end reads). The
-profiles are as long as your reads: ART can simulate reads up to that length.
+In a gargammel simulation, `--profile-prefix myrun` takes the place of `-ss`:
+gargammel.pl then hands `-1 myrunR1.txt -2 myrunR2.txt` (`-1` alone with
+`-se`) to art_illumina or seqSim, whichever `--sim` picks, and both give the
+same reads for the same `--seed`:
+
+    gargammel.pl --profile-prefix myrun -n 1000000 --comp 0,0,1 -l 40 -o data/simulation data/
+
+The profiles are as long as your reads, and so is the longest read length
+they allow; without `-rl`, a profile shorter than the default of 75bp sets the
+read length. gargammel.pl does not pass seqProf's suggested indel rates on:
+it uses the default rates (or none with `--noindel`).
 The indel rates seqProf suggests are for gargammel's art_illumina, whose indel
 table is corrected (see "Sequencing indels" above); ART 2.5.8 as distributed
 would produce far fewer indels with the same values.

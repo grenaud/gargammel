@@ -224,6 +224,33 @@ sub listdirCdir {
 }
 
 
+# The number of cycles of an ART quality profile: one pair of "." lines per
+# cycle, the second field being the 0-based cycle.  0 if there is none.
+sub profileLength{
+  my ($pf) = @_;
+  open(my $fh, "<", $pf) or die "Cannot open the quality profile ".$pf."\n";
+  my $max = -1;
+  while(my $line = <$fh>){
+    if($line =~ /^\.\t(\d+)\t/){
+      $max = $1 if($1 > $max);
+    }
+  }
+  close($fh);
+  return $max+1;
+}
+
+# The quality profile arguments of art_illumina and seqSim: the built-in
+# profile of -ss, or the files of --profile-prefix.
+sub qualityArgs{
+  my ($sys, @files) = @_;
+  if(@files){
+    my $a = " -1 ".$files[0];
+    $a .= " -2 ".$files[1] if(scalar(@files) > 1);
+    return $a;
+  }
+  return " -ss ".$sys;
+}
+
 sub fileExists{
   my ($exeFile) = @_;
 
@@ -445,7 +472,14 @@ sub usage
 \t\t\t\t\t\t   MSv3 - MiSeq v3            (250bp)
 \t\t\t\t\t\t   NS50 - NextSeq 500 v2      (75bp)
 \t\t\t\t\t\t   If -rl is not given and the default read length is longer
-\t\t\t\t\t\t   than the system allows, the longest it allows is used.".
+\t\t\t\t\t\t   than the system allows, the longest it allows is used.
+
+	--profile-prefix [prefix]       \tUse your own quality profiles instead of -ss: [prefix]R1.txt, and
+	                                \t[prefix]R2.txt for paired-end reads, in ART's format, such as
+	                                \tsrc/seqProf -o [prefix] writes them. Both --sim choices take them
+	                                \t(art_illumina and seqSim -1/-2). The read length can be up to the
+	                                \tlength of the profiles, which it is by default if that is shorter
+	                                \tthan ".$readlength."bp.".
 
 	  "\n\n".
   "\n\n".
@@ -500,6 +534,7 @@ my $briggsc;
 
 my $se=0;
 my $ss;
+my $profileprefix;
 
 my $fa;
 my $sa;
@@ -509,7 +544,7 @@ my $methyl;
 my $dirWithChr = $ARGV[$#ARGV];
 
 usage() if ( @ARGV < 1 or
-	     ! GetOptions('help|?' => \$help, 'mock' => \$mock, 'methyl' => \$methyl, 'uniq' => \$uniq, 'se' => \$se, 'ss=s' => \$ss, 'distmis=i' => \$distmis, 'misince=s' => \$misince,'misincb=s' => \$misincb,'misincc=s' => \$misincc, 'comp=s' => \$comp,'mapdamage=s{2}' => \@mapdamage, 'mapdamagee=s{2}' => \@mapdamagee, 'mapdamageb=s{2}' => \@mapdamageb, 'mapdamagec=s{2}' => \@mapdamagec,'matfile=s' => \$matfile, 'damage=s' => \$briggs, 'damagelegacy' => \$damagelegacy,'matfilee=s' => \$matfilee,'matfilenonmeth=s' => \$matfilenonmeth, ,'matfilemeth=s' => \$matfilemeth, 'damagee=s' => \$briggse,'matfileb=s' => \$matfileb, 'damageb=s' => \$briggsb,'matfilec=s' => \$matfilec, 'damagec=s' => \$briggsc,'o=s' => \$outputprefix, 'n=i' => \$numberOfFragments,'l=i' => \$fraglength, 's=s' => \$filefragsize, 'f=s' => \$filefragfreqsize, 'loc=s' => \$loc, 'fa=s' => \$fa, 'sa=s' => \$sa, 'rl=s' => \$rl, 'scale=s' => \$scale, 'c=f' => \$coverage, 'minsize=i' => \$minsize,'maxsize=i' => \$maxsize,'qs=i' => \$qs,'qs2=i' => \$qs2, 'seed=i' => \$seed, 'noindel' => \$noindel, 'sim=s' => \$sim)
+	     ! GetOptions('help|?' => \$help, 'mock' => \$mock, 'methyl' => \$methyl, 'uniq' => \$uniq, 'se' => \$se, 'ss=s' => \$ss, 'distmis=i' => \$distmis, 'misince=s' => \$misince,'misincb=s' => \$misincb,'misincc=s' => \$misincc, 'comp=s' => \$comp,'mapdamage=s{2}' => \@mapdamage, 'mapdamagee=s{2}' => \@mapdamagee, 'mapdamageb=s{2}' => \@mapdamageb, 'mapdamagec=s{2}' => \@mapdamagec,'matfile=s' => \$matfile, 'damage=s' => \$briggs, 'damagelegacy' => \$damagelegacy,'matfilee=s' => \$matfilee,'matfilenonmeth=s' => \$matfilenonmeth, ,'matfilemeth=s' => \$matfilemeth, 'damagee=s' => \$briggse,'matfileb=s' => \$matfileb, 'damageb=s' => \$briggsb,'matfilec=s' => \$matfilec, 'damagec=s' => \$briggsc,'o=s' => \$outputprefix, 'n=i' => \$numberOfFragments,'l=i' => \$fraglength, 's=s' => \$filefragsize, 'f=s' => \$filefragfreqsize, 'loc=s' => \$loc, 'fa=s' => \$fa, 'sa=s' => \$sa, 'rl=s' => \$rl, 'scale=s' => \$scale, 'c=f' => \$coverage, 'minsize=i' => \$minsize,'maxsize=i' => \$maxsize,'qs=i' => \$qs,'qs2=i' => \$qs2, 'seed=i' => \$seed, 'noindel' => \$noindel, 'sim=s' => \$sim, 'profile-prefix=s' => \$profileprefix)
           or defined $help );
 
 my $damageopt = $damagelegacy ? "-damagelegacy" : "-damage";
@@ -540,7 +575,16 @@ if( defined $seed ){
   srand( $seed );
 }
 
-if( !(defined $ss) ){
+# A custom quality profile (seqProf's output, or any ART profile) replaces
+# the built-in one of -ss for both --sim choices: art_illumina and seqSim
+# take it with -1/-2.
+my @profilefiles;
+my $profilelen;
+if( defined $profileprefix ){
+  if( defined $ss ){
+    die "Please give either -ss or --profile-prefix, not both\n";
+  }
+}elsif( !(defined $ss) ){
   $ss = "HS25";
 }
 
@@ -596,18 +640,41 @@ if(index($adapterR, "N") != -1) {
 my %ssmaxlen = ( "GA1"  =>  44, "GA2"  =>  75, "HS10" => 100, "HS20" => 100,
                  "HS25" => 150, "HSXn" => 150, "HSXt" => 150, "MinS" =>  50,
                  "MSv1" => 250, "MSv3" => 250, "NS50" =>  75 );
-if( !(exists $ssmaxlen{$ss}) ){
+if( defined $profileprefix ){
+  @profilefiles = ($profileprefix."R1.txt");
+  push(@profilefiles, $profileprefix."R2.txt") if(!$se);
+  foreach my $pf (@profilefiles){
+    if( !(-e $pf) ){
+      die "--profile-prefix ".$profileprefix.": the quality profile ".$pf." does not exist".($se ? "" : " (paired-end reads need R1 and R2)")."\n";
+    }
+    my $l = profileLength($pf);
+    if($l == 0){
+      die "--profile-prefix: ".$pf." is not an ART quality profile\n";
+    }
+    if( (defined $profilelen) && ($l != $profilelen) ){
+      die "--profile-prefix: the profiles ".join(" and ", @profilefiles)." have different lengths\n";
+    }
+    $profilelen = $l;
+  }
+  if( !(defined $rl) && ($readlength > $profilelen) ){
+    warn "Using a read length of ".$profilelen."bp, the length of the profiles of --profile-prefix (the default is ".$readlength."bp)\n";
+    $readlength = $profilelen;
+  }
+  if ($readlength > $profilelen) {
+    die "Read length ".$readlength." is greater than the length of the profiles of --profile-prefix (".$profilelen."bp)\n";
+  }
+}elsif( !(exists $ssmaxlen{$ss}) ){
   die "Invalid sequencing platform ".$ss.", use one of: ".join(" ", sort keys %ssmaxlen)."\n";
 }
-if( ($ss eq "MinS") && !$se ){
+if( !(defined $profileprefix) && ($ss eq "MinS") && !$se ){
   die "The MinS (MiniSeq) profile is single-end only, use -se\n";
 }
-if( !(defined $rl) && ($readlength > $ssmaxlen{$ss}) ){
+if( !(defined $profileprefix) && !(defined $rl) && ($readlength > $ssmaxlen{$ss}) ){
   # the default read length is longer than this system's reads: use theirs
   warn "Using a read length of ".$ssmaxlen{$ss}."bp, the longest -ss ".$ss." allows (the default is ".$readlength."bp)\n";
   $readlength = $ssmaxlen{$ss};
 }
-if ($readlength > $ssmaxlen{$ss}) {
+if( !(defined $profileprefix) && ($readlength > $ssmaxlen{$ss}) ){
   die "Read length ".$readlength." is greater than the one allowed by the platform (".$ss.": ".$ssmaxlen{$ss}."bp)\n";
 }
 
@@ -1905,7 +1972,7 @@ runcmd($cmdad);
 #                      #
 ########################
 
-my $cmdsq="".$artprog.seedArg("-rs")." -ss ".$ss." -amp -na ";
+my $cmdsq="".$artprog.seedArg("-rs").qualityArgs($ss, @profilefiles)." -amp -na ";
 if($se){
   $cmdsq .= "    ";
 }else{
@@ -1945,7 +2012,7 @@ print STDERR "Amplicons handed to art available here: ".$outputprefix."_a.fa.gz\
 #fragments directly, so no amplicon file is written.  It takes its two seeds
 #in the order adptSim and art take theirs, so that for the same --seed both
 #--sim choices give the same reads.
-my $cmdss  = "".$seqsimprog.seedArg("--adptseed").seedArg("--seed")." -ss ".$ss." ";
+my $cmdss  = "".$seqsimprog.seedArg("--adptseed").seedArg("--seed").qualityArgs($ss, @profilefiles)." ";
 $cmdss .= " -f ".$adapterF." ";
 $cmdss .= " -s ".$adapterR." ";
 if(!$se){

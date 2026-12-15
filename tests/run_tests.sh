@@ -1842,6 +1842,62 @@ test_gargammel() {
 	eq "-se -qs: --sim seqsim and --sim art give the same reads" \
 	   "$(gzip -cd "$W/artse_s.fq.gz" 2>/dev/null | md5sum)" "$(gzip -cd "$W/ssse_s.fq.gz" 2>/dev/null | md5sum)"
     fi
+
+    # --- --profile-prefix: a profile learned by seqProf ----------------------
+    if [ ! -x "$SRCDIR/seqProf" ] || ! command -v samtools >/dev/null 2>&1; then
+	skip "gargammel.pl --profile-prefix" "needs seqProf and samtools"
+	return
+    fi
+    # 1000 pairs of 60bp reads from 150bp fragments of endo.1.fa at known
+    # places, without indels, written as a SAM file by hand, then profiled
+    local REFS
+    REFS=$(grep -v '^>' "$IN/endo/endo.1.fa" | tr -d '\n')
+    printf '%s\n' "$REFS" | awk '{ for(n=0;n<1000;n++){ p=1+(n*197)%19800; printf ">f%d\n%s\n", p, substr($0,p,150) } }' > "$W/pp_frag.fa"
+    "$SRCDIR/seqSim" -q -ss HS25 -p -l 60 --noindel --seed 3 -o "$W/pp" "$W/pp_frag.fa"
+    { printf '@HD\tVN:1.6\tSO:unsorted\n@SQ\tSN:testchr\tLN:20000\n'
+      paste <(awk 'NR%4==1' "$W/pp1.fq") <(awk 'NR%4==2' "$W/pp1.fq") <(awk 'NR%4==0' "$W/pp1.fq") \
+	    <(awk 'NR%4==2' "$W/pp2.fq" | revcomp) <(awk 'NR%4==0' "$W/pp2.fq" | rev) \
+	| awk -F'\t' -v OFS='\t' '{ n=$1; sub(/^@/,"",n); sub(/\/1$/,"",n); p=n; sub(/^f/,"",p); sub(/-.*/,"",p);
+	    print n, 99, "testchr", p, 60, "60M", "=", p+90, 150, $2, $3;
+	    print n, 147, "testchr", p+90, 60, "60M", "=", p, -150, $4, $5 }'
+    } > "$W/pp.sam"
+    samtools sort -o "$W/pp.bam" "$W/pp.sam" 2>/dev/null
+    printf 'testchr\t0\t20000\n' > "$W/pp.bed"
+    run garg-pp-prof "$SRCDIR/seqProf" -r "$IN/endo/endo.1.fa" -b "$W/pp.bed" -o "$W/myprof" "$W/pp.bam"
+    if [ "$RC" -ne 0 ] || [ ! -s "$W/myprofR2.txt" ]; then
+	fail "seqProf profiles reads simulated by seqSim" "$(lasterr garg-pp-prof)"
+	return
+    fi
+    pass "seqProf profiles reads simulated by seqSim"
+    local PP="--comp 0,0,1 -n 200 -l 40 --seed 77"
+    for sm in $sims; do
+	run garg-pp-mock-$sm perl "$prog" --mock --sim $sm --profile-prefix "$W/myprof" $PP -o "$W/ppm" "$IN"
+	if [ "$RC" -eq 0 ] && grep -q -- "-1 $W/myprofR1.txt -2 $W/myprofR2.txt .*-l 60 " "$W/garg-pp-mock-$sm.err" \
+	   && ! grep -q -- ' -ss ' "$W/garg-pp-mock-$sm.err"; then
+	    pass "--sim $sm --profile-prefix hands -1/-2 to the simulator, and the read length of the profiles"
+	else
+	    fail "--sim $sm --profile-prefix hands -1/-2 to the simulator, and the read length of the profiles" "$(lasterr garg-pp-mock-$sm)"
+	fi
+    done
+    run garg-pp-ss perl "$prog" --mock --profile-prefix "$W/myprof" -ss HS25 $PP -o "$W/ppm" "$IN"
+    ne "--profile-prefix with -ss is refused" 0 "$RC"
+    run garg-pp-none perl "$prog" --mock --profile-prefix "$W/nosuchprof" $PP -o "$W/ppm" "$IN"
+    ne "--profile-prefix with missing files is refused" 0 "$RC"
+    run garg-pp-long perl "$prog" --mock --profile-prefix "$W/myprof" -rl 61 $PP -o "$W/ppm" "$IN"
+    ne "a read length beyond the profiles is refused" 0 "$RC"
+    run garg-pp-ss1 perl "$prog" --sim seqsim --profile-prefix "$W/myprof" $PP -o "$W/ppss" "$IN"
+    ok "a paired-end simulation with --profile-prefix runs (--sim seqsim)" "$RC" "$(lasterr garg-pp-ss1)"
+    eq "  ... with 60bp reads" "60," \
+       "$(gzip -cd "$W/ppss_s1.fq.gz" 2>/dev/null | awk 'NR%4==2{print length($0)}' | sort -n -u | tr '\n' ',')"
+    if [ -n "$HAVEART" ]; then
+	run garg-pp-art perl "$prog" --sim art --profile-prefix "$W/myprof" $PP -o "$W/ppart" "$IN"
+	eq "--profile-prefix: --sim art and --sim seqsim give the same reads" \
+	   "$(gzip -cd "$W/ppart_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/ppart_s2.fq.gz" 2>/dev/null | md5sum)" \
+	   "$(gzip -cd "$W/ppss_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/ppss_s2.fq.gz" 2>/dev/null | md5sum)"
+    fi
+    run garg-pp-se perl "$prog" --sim seqsim --profile-prefix "$W/myprof" -se -rl 50 $PP -o "$W/ppse" "$IN"
+    ok "single-end with --profile-prefix uses R1 only" "$RC" "$(lasterr garg-pp-se)"
+    if grep -q -- '-2 ' "$W/garg-pp-se.err"; then fail "  ... no -2 for single-end reads"; else pass "  ... no -2 for single-end reads"; fi
 }
 
 #####################################################################
