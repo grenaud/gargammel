@@ -29,6 +29,7 @@
 #include <vector>
 #include <deque>
 #include <map>
+#include <set>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -360,8 +361,52 @@ public:
     int64_t winStart;
     deque<Site> sites;
     deque<PendingRead> buffer;
+    // Unsorted input (--no-mask) comes back to contigs it has left.  A contig
+    // read from the FASTA a second time is kept in memory when left again,
+    // up to REF_CACHE_BYTES, so sorted input never uses the cache.
+    static const uint64_t REF_CACHE_BYTES = (uint64_t)1 << 30;
+    set<string> loadedOnce;          // contigs read from the FASTA at least once
+    set<string> reloaded;            // ... and at least twice
+    map<string,string> refCache;     // name -> sequence
+    deque<string> refCacheOrder;     // least recently stored first
+    uint64_t refCacheBytes;
+    uint64_t refLoads, refCacheHits;
 
-    Profiler(): curGid(-1), curRefLoaded(false), curBed(0), winStart(0){}
+    Profiler(): curGid(-1), curRefLoaded(false), curBed(0), winStart(0),
+        refCacheBytes(0), refLoads(0), refCacheHits(0){}
+
+    // Keeps the sequence of the contig being left, if it was read twice.
+    void stashCurrent(){
+        if(curGid<0 || !curRefLoaded) return;
+        const string & name=contigNames[curGid];
+        if(!reloaded.count(name) || refCache.count(name)) return;
+        uint64_t sz=curRef.size();
+        if(sz>REF_CACHE_BYTES) return;
+        while(refCacheBytes+sz>REF_CACHE_BYTES && !refCacheOrder.empty()){
+            map<string,string>::iterator it=refCache.find(refCacheOrder.front());
+            if(it!=refCache.end()){ refCacheBytes-=it->second.size(); refCache.erase(it); }
+            refCacheOrder.pop_front();
+        }
+        refCache[name].swap(curRef);
+        refCacheOrder.push_back(name);
+        refCacheBytes+=sz;
+    }
+
+    bool loadRef(const string & name){
+        map<string,string>::iterator it=refCache.find(name);
+        if(it!=refCache.end()){
+            curRef.swap(it->second);
+            refCacheBytes-=curRef.size();
+            refCache.erase(it);
+            for(size_t k=0;k<refCacheOrder.size();k++)
+                if(refCacheOrder[k]==name){ refCacheOrder.erase(refCacheOrder.begin()+k); break; }
+            refCacheHits++;
+            return true;
+        }
+        refLoads++;
+        if(loadedOnce.count(name)) reloaded.insert(name); else loadedOnce.insert(name);
+        return fasta.load(name,curRef);
+    }
 
     int globalId(const string & name){
         map<string,int>::iterator it=contigId.find(name);
@@ -434,6 +479,7 @@ public:
 
     void switchContig(int gid){
         flushAll();
+        stashCurrent();
         curGid=gid;
         const string & name=contigNames[gid];
         map<string,IntervalList>::const_iterator it=bed.find(name);
@@ -443,7 +489,7 @@ public:
         // The sequence is needed for the error counts (trusted contigs) and,
         // with --qual-from all, for the mismatch filter of every mapped read.
         if((curBed!=0 || opt.qualFrom==QF_ALL) && fasta.has(name)){
-            curRefLoaded=fasta.load(name,curRef);
+            curRefLoaded=loadRef(name);
         }
         winStart=0;
     }
@@ -1004,7 +1050,9 @@ int main(int argc, char *argv[]){
         "\t\t\t\t\t"+"Secondary (0x100) and supplementary (0x800) alignments are never used.\n"+
         "\n"+
         "Masking sites that look like real variation:\n"+
-        "\t"+"--no-mask"+"\t\t\t"+"Count every difference in the trusted regions as an error\n"+
+        "\t"+"--no-mask"+"\t\t\t"+"Count every difference in the trusted regions as an error.  The input\n"+
+        "\t\t\t\t\t"+"need not be sorted then; contigs come back into memory from a cache of\n"+
+        "\t\t\t\t\t"+"1 GB, beyond which each switch rereads the contig from the FASTA (slow)\n"+
         "\t"+"--mask-depth [N]"+"\t\t"+"Only sites covered by at least N reads can be masked (default: "+stringify(opt.maskDepth)+")\n"+
         "\t"+"--mask-frac [F]"+"\t\t\t"+"Mask a site if its most common non-reference allele (base, deletion or\n"+
         "\t\t\t\t\t"+"insertion) is carried by at least this fraction of the reads (default: "+stringify(opt.maskFrac)+")\n"+
@@ -1177,6 +1225,13 @@ int main(int argc, char *argv[]){
         cerr<<"    at sites deeper than --max-depth:    "<<C.depthCappedBases<<" ("<<C.sitesDepthCapped<<" sites)"<<endl;
     if(C.refNBases)
         cerr<<"    on N/ambiguous reference bases:      "<<C.refNBases<<endl;
+    if(P.refLoads>P.loadedOnce.size() || P.refCacheHits>0){
+        cerr<<"  reference contigs read from the FASTA: "<<P.refLoads<<" times for "<<P.loadedOnce.size()<<" contig(s), "
+            <<P.refCacheHits<<" more time(s) from memory (unsorted input)"<<endl;
+        if(P.refLoads>P.loadedOnce.size()+100)
+            warnings.push_back("the input is not sorted by coordinate and the reference had to be read "+stringify(P.refLoads)+
+                               " times, as its contigs did not fit in the 1 GB kept in memory; sorting the BAM (samtools sort) makes this much faster");
+    }
     if(C.sitesSeen>0 && (double)C.sitesMasked>0.01*(double)C.sitesSeen)
         warnings.push_back("more than 1% of the covered trusted sites were masked as likely variants: are the regions really monomorphic in this sample (heterozygous sites, paralogs, contamination)?");
     if(C.accepted>0 && (double)C.skipped[SK_MISMATCH]>0.01*(double)(C.accepted+C.skipped[SK_MISMATCH]))

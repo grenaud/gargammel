@@ -672,7 +672,13 @@ Options worth knowing about (`src/seqProf --help` lists them all):
     sequencing errors themselves from being masked. Below 10x it does nothing,
     so for low coverage the regions must be clean to start with.
     `--max-depth` leaves out sites with suspiciously high coverage (collapsed
-    repeats).
+    repeats). With `--no-mask` (and no `--max-depth`) the BAM files need not
+    be sorted. Each time unsorted input moves to another contig, that contig
+    has to be in memory: a contig met a second time is kept there when left,
+    up to 1 GB in all, so a reference of up to about 1 GB costs one or two
+    reads of the FASTA whatever the order. Beyond that, for a human genome
+    for instance, each switch rereads a contig from the FASTA, which is slow
+    (the summary counts these reads and warns): sort the BAM instead.
   * `--recal`: by default the profile keeps the qualities the sequencer
     reported, so the simulated reads have the same quality strings as yours,
     and ART's error rate is what those qualities claim. If they are not

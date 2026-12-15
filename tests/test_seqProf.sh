@@ -179,6 +179,24 @@ samtools view -b -o "$W/unsorted.bam" "$W/unsorted.sam" 2>/dev/null
 eq "unsorted BAM refused while masking" 1 $?
 "$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --no-mask -o "$W/u" "$W/unsorted.bam" 2> "$W/u.log"
 eq "unsorted BAM accepted with --no-mask" 0 $?
+# reads alternating between the two contigs: each is read from the FASTA
+# twice, then kept in memory; the result is that of the sorted reads
+printf 'chr1\t0\t2000\nchr2\t0\t500\n' > "$W/both.bed"
+{ echo "$HDR"
+  for i in 0 1 2 3 4 5; do
+      s=${R1:$((100*i+50)):10}; [ $i = 2 ] && s="$(other ${s:0:1})${s:1}"
+      sam alt1_$i 0 chr1 $((100*i+51)) 60 10M "$s" "$QI"
+      sam alt2_$i 0 chr2 $((50*i+11)) 60 10M "${R2:$((50*i+10)):10}" "$QR"
+  done
+} > "$W/alt.sam"
+samtools view -b -o "$W/alt.bam" "$W/alt.sam" 2>/dev/null
+samtools sort -o "$W/alts.bam" "$W/alt.bam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/both.bed" --no-mask -o "$W/alt" "$W/alt.bam" 2> "$W/alt.log"
+"$SP" -r "$W/ref.fa" -b "$W/both.bed" --no-mask -o "$W/alts" "$W/alts.bam" 2> "$W/alts.log"
+eq "unsorted, alternating contigs: same profile as sorted" "$(cksum < "$W/altsR1.txt")" "$(cksum < "$W/altR1.txt")"
+eq "  ... and same statistics" "$(cksum < "$W/alts.stats.tsv")" "$(cksum < "$W/alt.stats.tsv")"
+eq "  ... each contig read from the FASTA twice, then from memory" "4 2 8" \
+   "$(grep -o 'read from the FASTA: [0-9]* times for [0-9]* contig(s), [0-9]*' "$W/alt.log" | grep -o '[0-9][0-9]*' | tr '\n' ' ' | sed 's/ $//')"
 
 # Splitting a BAM in two and giving both gives the same profile as the whole
 samtools view -h "$W/hand.bam" 2>/dev/null | awk '/^@/ || NR%2==0' | samtools view -b -o "$W/half1.bam" - 2>/dev/null
