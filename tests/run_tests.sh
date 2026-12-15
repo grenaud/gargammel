@@ -1349,6 +1349,15 @@ test_seqSim() {
     run ss-noind0 "$prog" -ss HS25 -p -l 75 -qs 93 -qs2 93 -ir 0 -dr 0 -ir2 0 -dr2 0 --seed 5 -o "$W/ss_noind0" "$FR"
     eq "-ir 0 -dr 0 -ir2 0 -dr2 0 is the same as --noindel" \
        "$(c_md5 "$W/ss_exact1.fq") $(c_md5 "$W/ss_exact2.fq")" "$(c_md5 "$W/ss_noind01.fq") $(c_md5 "$W/ss_noind02.fq")"
+    # amplicons barely longer than the read and raised indel rates: some
+    # draws leave too little template and are redrawn (art_illumina stops
+    # there), which seqSim says even with -q, as the reads then differ
+    awk 'BEGIN{s="ACGTTGCAAGCT"; while(length(s)<110) s=s s; for(i=0;i<30;i++){print ">t" i; print substr(s,1,100+i%3)}}' > "$W/ss_redraw.fa"
+    run ss-redraw "$prog" -q -amp -l 100 -c 20 -ir 0.01 -dr 0.01 --seed 7 -o "$W/ss_redraw" "$W/ss_redraw.fa"
+    ok "a run with indels redrawn completes" "$RC" "$(lasterr ss-redraw)"
+    eq "the redrawn reads keep the read length" "100," "$(fq_lenset "$W/ss_redraw.fq")"
+    eq "-q still warns that redrawn indels depart from art_illumina" 1 "$(grep -c 'redrawn' "$W/ss-redraw.err")"
+    eq "and prints nothing else" 1 "$(wc -l < "$W/ss-redraw.err" | tr -d ' ')"
 
     # --- the substitution errors follow the qualities ----------------------
     run ss-err "$prog" -ss HS25 -p -l 75 --noindel -qs -10 -qs2 -10 -c 5 --seed 6 -o "$W/ss_err" "$FR"

@@ -1010,7 +1010,7 @@ static void usage(ostream& os){
 "                       A destination ending in .gz is always compressed.\n"
 "    -t [n]             Threads compressing each output file (default: 1); the\n"
 "                       output is the same whatever the number of threads\n"
-"    -q                 Quiet, no summary on stderr\n"
+"    -q                 Quiet, no summary on stderr (warnings are still given)\n"
 "\n"
 "  Random numbers:\n"
 "    --seed [int]       Seed for the reads (default: the clock); same stream as\n"
@@ -1377,15 +1377,17 @@ static int seqsim_main(int argc, char* argv[]){
     sink1.close();
     if(paired) sink2.close();
 
+    // not a summary but a warning that the reads are not art_illumina's, so
+    // it is given even with -q
+    if(nredraw)
+        cerr << "seqSim: " << nredraw << " indel draw(s) left a template too short for the read and were redrawn;"
+             << " art_illumina stops with an error on these, so from the first one on the reads differ from what it would give" << endl;
     if(!quiet){
         cerr << "seqSim: " << nrec << (amplicon ? " amplicons" : " fragments") << " read, "
              << nreads << (paired ? " read pairs" : " reads") << " written";
         if(nmasked) cerr << ", " << nmasked << " dropped for Ns";
         if(nshort)  cerr << ", " << nshort << " sequences too short";
         cerr << endl;
-        if(nredraw)
-            cerr << "seqSim: " << nredraw << " indel draw(s) left a template too short for the read and were redrawn;"
-                 << " art_illumina stops with an error on these, so from the first one on the reads differ from what it would give" << endl;
         cerr << "seqSim: quality profile: " << prof1.desc;
         if(paired) cerr << " / " << prof2.desc;
         cerr << endl;

@@ -10,7 +10,7 @@ Unreleased
 * It needs only a C++11 compiler and zlib, and nothing is downloaded. The ART profiles are embedded in the binary from `src/seqsim_profiles/`. It builds statically and for aarch64. A cross-compiled static binary writes the same reads under qemu.
 * 2.5 to 3.3 times faster than adptSim plus art_illumina on one core, because there is no amplicon file in between. Its read simulation alone is about twice as fast as art_illumina's. With `-t 4`, which compresses the output on several threads, it is 10 times faster.
 * seqSim is derived from ART (GPL-3, Copyright (c) 2008-2016 Weichun Huang). Please cite ART (Huang et al., Bioinformatics 2012) when you use it.
-* Where art_illumina stops with "the number of bases is not equal to the number of quality scores" (indels that leave an amplicon too short for the read, rarer than one read in a billion at the default rates), seqSim draws the indels again and reports it. A pair dropped for its Ns is dropped before that, as in art_illumina, so the two stay in step.
+* Where art_illumina stops with "the number of bases is not equal to the number of quality scores" (indels that leave an amplicon too short for the read, rarer than one read in a billion at the default rates), seqSim draws the indels again and reports it, even with `-q`. A pair dropped for its Ns is dropped before that, as in art_illumina, so the two stay in step.
 * A truncated gzipped input is an error; an error after the output was opened says that the output is incomplete; `-o /dev/null` (or another device or FIFO) is written to as is; the build takes `CPPFLAGS`, `CXXFLAGS` and `LDFLAGS` from the environment.
 
 ### seqProf: quality profiles from your own data

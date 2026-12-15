@@ -509,7 +509,7 @@ for a read leave its amplicon too short (more deletions than insertions on
 an amplicon about as long as the read, after art_illumina's own second
 draw), art_illumina stops with "the number of bases is not equal to the
 number of quality scores" while seqSim draws the indels again and says how
-many times it did so. From such a read on, the output has no art_illumina
+many times it did so, on stderr and even with `-q`. From such a read on, the output has no art_illumina
 counterpart. A read or pair dropped for its Ns (`-nf`) is dropped before
 any such second draw, as art_illumina does, so the two stay in step there.
 These cases are rarer than one read in a billion at the default rates and
