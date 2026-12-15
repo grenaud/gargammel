@@ -163,6 +163,26 @@ eq "reads at both contig ends: 10 trusted bases compared" 10 "$(awk -F'\t' '$1==
 eq "  ... all at cycles 1-5" "2 2 2 2 2 0 0 0 0 0" "$(awk -F'\t' '$1=="CYCLE"{printf "%s%s", (n++?" ":""), $6}' "$W/e2.stats.tsv")"
 
 #########################################################################
+group "reference index"
+mkdir -p "$W/fai"
+cp "$W/ref.fa" "$W/fai/ref.fa"
+samtools faidx "$W/fai/ref.fa" 2>/dev/null
+"$SP" -r "$W/fai/ref.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/fi" "$W/hand.bam" 2> "$W/fi.log"
+eq "a matching .fai is used silently, same profile" "0 $(cksum < "$W/hR1.txt")" "$(grep -c 'does not match' "$W/fi.log") $(cksum < "$W/fiR1.txt")"
+# the index of the same sequences at 70 bases per line: every offset but the first is wrong
+awk '/^>/{if(s!="")print s; print; s=""; next}{s=s $0} END{print s}' "$W/ref.fa" | fold -w 70 > "$W/fai/ref70.fa"
+samtools faidx "$W/fai/ref70.fa" 2>/dev/null
+cp "$W/fai/ref70.fa.fai" "$W/fai/ref.fa.fai"
+"$SP" -r "$W/fai/ref.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/fs" "$W/hand.bam" 2> "$W/fs.log"
+eq "a stale .fai is detected and ignored" 1 "$(grep -c 'does not match' "$W/fs.log")"
+eq "  ... and the profile is the right one" "$(cksum < "$W/hR1.txt")" "$(cksum < "$W/fsR1.txt")"
+# a contig added to the FASTA after indexing
+cp "$W/ref.fa" "$W/fai/ref.fa"; samtools faidx "$W/fai/ref.fa" 2>/dev/null
+printf '>chr3\nACGTACGT\n' >> "$W/fai/ref.fa"
+"$SP" -r "$W/fai/ref.fa" -b "$W/chr1.bed" --max-mm 0.15 -o "$W/fa" "$W/hand.bam" 2> "$W/fa.log"
+eq "a .fai missing a contig of the FASTA is ignored" 1 "$(grep -c 'does not match' "$W/fa.log")"
+
+#########################################################################
 group "empty BED"
 : > "$W/empty.bed"
 "$SP" -r "$W/ref.fa" -b "$W/empty.bed" -o "$W/n" "$W/hand.bam" 2> "$W/n.log"

@@ -609,7 +609,9 @@ that look like the ones your instrument produces:
     src/seqProf -r reference.fa -b trusted.bed -o myrun sample.bam [more.bam ...]
 
 It reads coordinate-sorted BAM files in a single pass (no index needed) and
-writes:
+the reference one contig at a time; the reference must be uncompressed, and
+its `.fai` index, if there is one, is used only after a quick check that it
+matches the FASTA (a stale one is ignored with a warning). It writes:
 
   * `myrunR1.txt`, and `myrunR2.txt` for paired-end data: the profiles, which
     art_illumina reads with `-1 myrunR1.txt -2 myrunR2.txt`. They have the

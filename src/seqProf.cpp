@@ -227,18 +227,37 @@ public:
             return false;
         }
         in.close();
-        // Use the .fai if there is one, only for the offsets, otherwise scan.
+        // Use the .fai if there is one and it matches the FASTA, only for the
+        // offsets; otherwise scan.
         ifstream fai((fn+".fai").c_str());
         if(fai.good()){
-            string line;
+            string line, why;
+            vector<FaiEntry> ents;
             while(getline(fai,line)){
                 if(line.empty()) continue;
                 vector<string> f=allTokens(line,'\t');
-                if(f.size()<3) { offsets.clear(); break; }
-                offsets[f[0]]=strtoull(f[2].c_str(),0,10);
+                FaiEntry e;
+                char *e1=0,*e2=0,*e3=0,*e4=0;
+                if(f.size()>=5){
+                    e.name=f[0];
+                    e.len=strtoull(f[1].c_str(),&e1,10);
+                    e.off=strtoull(f[2].c_str(),&e2,10);
+                    e.lineBases=strtoull(f[3].c_str(),&e3,10);
+                    e.lineWidth=strtoull(f[4].c_str(),&e4,10);
+                }
+                if(f.size()<5 || *e1 || *e2 || *e3 || *e4 || f[1].empty() || f[2].empty() || f[3].empty() || f[4].empty()){
+                    why="malformed line \""+line.substr(0,60)+"\""; ents.clear(); break;
+                }
+                ents.push_back(e);
             }
             fai.close();
-            if(!offsets.empty()) return true;
+            if(!ents.empty() && faiMatches(ents,why)){
+                for(size_t k=0;k<ents.size();k++) offsets[ents[k].name]=ents[k].off;
+                return true;
+            }
+            cerr<<"Warning: the index "<<fn<<".fai does not match "<<fn<<" ("<<(why.empty() ? string("no entry") : why)
+                <<"); it is ignored and the FASTA is scanned instead. Re-create it with \"samtools faidx\"."<<endl;
+            offsets.clear();
         }
         ifstream in2(fn.c_str(), ios::in|ios::binary);
         string line;
@@ -273,6 +292,70 @@ public:
         return true;
     }
 private:
+    struct FaiEntry { string name; uint64_t len, off, lineBases, lineWidth; };
+
+    // A cheap check that a .fai describes this FASTA: taken in file order,
+    // the line before each contig's offset is its header, its last base is
+    // where the line lengths put it and ends a line, and what follows (after
+    // blank lines) is the header of the next contig, or the end of the file
+    // after the last one.  A few small reads per contig, whatever the genome.
+    bool faiMatches(vector<FaiEntry> ents, string & why) const {
+        ifstream in(file.c_str(), ios::in|ios::binary);
+        in.seekg(0, ios::end);
+        uint64_t fsize=(uint64_t)in.tellg();
+        sort(ents.begin(), ents.end(), byOffset);
+        vector<uint64_t> hdrStart(ents.size()), endPos(ents.size());
+        for(size_t k=0;k<ents.size();k++){
+            const FaiEntry & e=ents[k];
+            if(e.off==0 || e.off>fsize){ why="the offset of "+e.name+" is outside the file"; return false; }
+            if(e.lineBases==0 || e.lineWidth<e.lineBases){ why="bad line lengths for "+e.name; return false; }
+            // the header line just before the sequence
+            uint64_t back=min<uint64_t>(e.off, 65536);
+            string pre(back,'\0');
+            in.clear(); in.seekg((streamoff)(e.off-back)); in.read(&pre[0],(streamsize)back);
+            if((uint64_t)in.gcount()!=back || pre[back-1]!='\n'){ why="the sequence of "+e.name+" does not start a line"; return false; }
+            size_t nl=(back>=2) ? pre.rfind('\n', back-2) : string::npos;
+            size_t hs=(nl==string::npos) ? 0 : nl+1;
+            string hdr=pre.substr(hs, back-1-hs);
+            if(!hdr.empty() && hdr[hdr.size()-1]=='\r') hdr.resize(hdr.size()-1);
+            if(hdr.size()<e.name.size()+1 || hdr[0]!='>' || hdr.compare(1,e.name.size(),e.name)!=0 ||
+               (hdr.size()>e.name.size()+1 && !isspace((unsigned char)hdr[e.name.size()+1]))){
+                why="the line before the sequence of "+e.name+" is not its header"; return false;
+            }
+            hdrStart[k]=e.off-back+hs;
+            // the last base
+            uint64_t end=e.off;
+            if(e.len>0){
+                uint64_t lastBase=e.off+((e.len-1)/e.lineBases)*e.lineWidth+(e.len-1)%e.lineBases;
+                char c[2]={0,0};
+                in.clear(); in.seekg((streamoff)lastBase); in.read(c,2);
+                if(in.gcount()<1 || c[0]=='\n' || c[0]=='\r' || c[0]=='>'){ why="the length of "+e.name+" does not match"; return false; }
+                if(in.gcount()==2 && c[1]!='\n' && c[1]!='\r'){ why="the sequence of "+e.name+" goes on past its length"; return false; }
+                end=lastBase+1;
+            }
+            endPos[k]=end;
+        }
+        for(size_t k=0;k<ents.size();k++){
+            in.clear(); in.seekg((streamoff)endPos[k]);
+            uint64_t pos=endPos[k];
+            int ch;
+            while((ch=in.get())!=EOF && (ch=='\n' || ch=='\r' || ch==' ' || ch=='\t')) pos++;
+            if(k+1<ents.size()){
+                if(ch!='>' || pos!=hdrStart[k+1]){ why="something other than the header of "+ents[k+1].name+" follows "+ents[k].name; return false; }
+            }else if(ch!=EOF){
+                why="the FASTA goes on after "+ents[k].name+", the last contig of the index"; return false;
+            }
+        }
+        if(!ents.empty() && hdrStart[0]!=0){
+            in.clear(); in.seekg(0);
+            int ch; uint64_t pos=0;
+            while((ch=in.get())!=EOF && (ch=='\n' || ch=='\r' || ch==' ' || ch=='\t')) pos++;
+            if(pos!=hdrStart[0]){ why="the FASTA has a contig before "+ents[0].name+", the first of the index"; return false; }
+        }
+        return true;
+    }
+    static bool byOffset(const FaiEntry & a, const FaiEntry & b){ return a.off<b.off; }
+
     string file;
     map<string,uint64_t> offsets;
 };
@@ -1028,7 +1111,7 @@ int main(int argc, char *argv[]){
         "Writes [prefix]R1.txt, and [prefix]R2.txt if there are second reads (ART profiles),\n"+
         "[prefix].stats.tsv (per-cycle and per-quality statistics), and a summary on stderr.\n\n"+
         "Required:\n"+
-        "\t"+"-r,--ref    [FASTA]"+"\t\t"+"Reference the reads were aligned to (uncompressed; .fai used if present)\n"+
+        "\t"+"-r,--ref    [FASTA]"+"\t\t"+"Reference the reads were aligned to (uncompressed; a matching .fai is used)\n"+
         "\t"+"-b,--bed    [BED]"+"\t\t"+"Trusted regions (0-based, half-open; may be gzipped)\n"+
         "\t"+"-o,--out    [prefix]"+"\t\t"+"Prefix of the output files\n"+
         "\n"+
