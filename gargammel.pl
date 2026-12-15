@@ -429,15 +429,23 @@ sub usage
 	                                \tseed derived from this one. (Default: seeded from the clock)
 
 
-	-ss     [system]                \tIllumina platfrom to use, the parentheses indicate the max. read length
-	                                \tuse the shorthand in the left column:
-                                                                        (single-end, paired-end)
-\t\t\t\t\t\t   GA2  - GenomeAnalyzer II (  50bp,  75bp)
-\t\t\t\t\t\t   HS20 - HiSeq 2000        ( 100bp, 100bp)
-\t\t\t\t\t\t   HS25 - HiSeq 2500        ( 125bp, 150bp) (Default)
-\t\t\t\t\t\t   HSXt - HiSeqX TruSeq     ( 150bp, 150bp)
-\t\t\t\t\t\t   MSv1 - MiSeq v1          ( 250bp, 250bp)
-\t\t\t\t\t\t   MSv3 - MiSeq v3          ( 250bp, 250bp)".
+	-ss     [system]                \tIllumina platform whose built-in ART quality profile to use, by
+	                                \tthe shorthand in the left column; the parentheses give the
+	                                \tlengths of its profiles, the longest being the longest read
+	                                \tlength allowed (single- and paired-end alike):
+\t\t\t\t\t\t   GA1  - GenomeAnalyzer I    (36bp, 44bp)
+\t\t\t\t\t\t   GA2  - GenomeAnalyzer II   (50bp, 75bp)
+\t\t\t\t\t\t   HS10 - HiSeq 1000          (100bp)
+\t\t\t\t\t\t   HS20 - HiSeq 2000          (100bp)
+\t\t\t\t\t\t   HS25 - HiSeq 2500          (125bp, 150bp) (Default)
+\t\t\t\t\t\t   HSXn - HiSeqX PCR free     (150bp)
+\t\t\t\t\t\t   HSXt - HiSeqX TruSeq       (150bp)
+\t\t\t\t\t\t   MinS - MiniSeq TruSeq      (50bp, single-end only)
+\t\t\t\t\t\t   MSv1 - MiSeq v1            (250bp)
+\t\t\t\t\t\t   MSv3 - MiSeq v3            (250bp)
+\t\t\t\t\t\t   NS50 - NextSeq 500 v2      (75bp)
+\t\t\t\t\t\t   If -rl is not given and the default read length is longer
+\t\t\t\t\t\t   than the system allows, the longest it allows is used.".
 
 	  "\n\n".
   "\n\n".
@@ -581,71 +589,27 @@ if(index($adapterR, "N") != -1) {
 
 
 
-if ($ss eq "GA2") {		#- GenomeAnalyzer II (50bp, 75bp)
-  if ($se) {
-    if ($readlength>50) {
-      die "Read length ".$readlength." is greater than the one allowed by the platform\n";
-    }
-  } else {
-    if ($readlength>75) {
-      die "Read length ".$readlength." is greater than the one allowed by the platform\n";
-    }
-  }
-} else {
-  if ($ss eq "HS20") {		#- HiSeq 2000 (100bp,100bp)
-    #if ($se) {
-      if ($readlength>100) {
-	die "Read length ".$readlength." is greater than the one allowed by the platform\n";
-      }
-    #} else {
-    #  die "The platform does not provide paired-end sequencing\n";
-    #}
-  } else {
-    if ($ss eq "HS25") {	#- HiSeq 2500 (125bp, 150bp) (Default)
-      if ($se) {
-	if ($readlength>125) {
-	  die "Read length ".$readlength." is greater than the one allowed by the platform\n";
-	}
-      } else {
-	if ($readlength>150) {
-	  die "Read length ".$readlength." is greater than the one allowed by the platform\n";
-	}
-      }
-    } else {
-      if ($ss eq "HSXt") {	#- HiSeqX TruSeq (150bp,150bp)
-	#$if ($se) {
-	if ($readlength>150) {
-	  die "Read length ".$readlength." is greater than the one allowed by the platform\n";
-	}
-	#} else {
-	#  die "The platform does not provide paired-end sequencing\n";
-	#}
-      } else{
-	if ($ss eq "MSv1") {	#- MiSeq v1 (250bp,250bp)
-	  #if ($se) {
-	  if ($readlength>250) {
-	    die "Read length ".$readlength." is greater than the one allowed by the platform\n";
-	  }
-	#} else {
-	#    die "The platform does not provide paired-end sequencing\n";
-	  #  }
-	} else {
-	  if ($ss eq "MSv3") {	#- MiSeq v3 (250bp,250bp)
-	    #if ($se) {
-	    if ($readlength>250) {
-	      die "Read length ".$readlength." is greater than the one allowed by the platform\n";
-	    }
-	    #} else {
-	    #  die "The platform does not provide paired-end sequencing\n";
-	    #}
-	  } else {
-	    die "Invalid sequencing platform ".$ss."\n";
-	  }
-	}#not msv1
-      }#not HSXt
-    }#not HS25
-  }#not HS20
-}#not GA2
+# The sequencing systems art_illumina -ss and seqSim -ss know, with the length
+# of their longest built-in profile.  Both take any read length up to it, for
+# single- and paired-end reads alike, and use the shortest profile at least as
+# long as the reads; MinS has a profile for the first read only.
+my %ssmaxlen = ( "GA1"  =>  44, "GA2"  =>  75, "HS10" => 100, "HS20" => 100,
+                 "HS25" => 150, "HSXn" => 150, "HSXt" => 150, "MinS" =>  50,
+                 "MSv1" => 250, "MSv3" => 250, "NS50" =>  75 );
+if( !(exists $ssmaxlen{$ss}) ){
+  die "Invalid sequencing platform ".$ss.", use one of: ".join(" ", sort keys %ssmaxlen)."\n";
+}
+if( ($ss eq "MinS") && !$se ){
+  die "The MinS (MiniSeq) profile is single-end only, use -se\n";
+}
+if( !(defined $rl) && ($readlength > $ssmaxlen{$ss}) ){
+  # the default read length is longer than this system's reads: use theirs
+  warn "Using a read length of ".$ssmaxlen{$ss}."bp, the longest -ss ".$ss." allows (the default is ".$readlength."bp)\n";
+  $readlength = $ssmaxlen{$ss};
+}
+if ($readlength > $ssmaxlen{$ss}) {
+  die "Read length ".$readlength." is greater than the one allowed by the platform (".$ss.": ".$ssmaxlen{$ss}."bp)\n";
+}
 
 if( (defined $misince) ){
   if( !(-e $misince)){

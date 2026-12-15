@@ -265,6 +265,16 @@ Here are further examples of usage:
 
 `gargammel.pl -n 1000000  --comp 0,0,1 -l 40 -rl 96      -ss HS25 --seed 31337 -o data/simulation data/`
 
+`-ss` takes any of the sequencing systems whose quality profiles are built
+into art_illumina (and seqSim): GA1 (Genome Analyzer I, up to 44bp), GA2
+(Genome Analyzer II, 75bp), HS10 (HiSeq 1000, 100bp), HS20 (HiSeq 2000,
+100bp), HS25 (HiSeq 2500, 150bp, the default), HSXn (HiSeq X PCR free,
+150bp), HSXt (HiSeq X TruSeq, 150bp), MinS (MiniSeq TruSeq, 50bp,
+single-end only), MSv1 (MiSeq v1, 250bp), MSv3 (MiSeq v3, 250bp) and NS50
+(NextSeq 500 v2, 75bp). The length is the longest read the system allows,
+single- or paired-end; when `-rl` is not given and the default of 75bp is
+longer than that (GA1, MinS), the longest allowed length is used.
+
 
 
 Simulating ancient DNA in one line:

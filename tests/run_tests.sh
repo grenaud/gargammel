@@ -1738,6 +1738,54 @@ test_gargammel() {
 	fail "--noindel changes the reads" "no fastq in $W"
     fi
 
+    # --- -ss: every system of art_illumina, for either --sim ---------------
+    local sims="" sm sy rl0 nok nbad
+    [ -n "$HAVEART" ] && sims="art"
+    [ -n "$HAVESS" ] && sims="$sims seqsim"
+    for sm in $sims; do
+	nok=0; nbad=""
+	for sy in GA1:44 GA2:75 HS10:100 HS20:100 HS25:150 HSXn:150 HSXt:150 MinS:50 MSv1:250 MSv3:250 NS50:75; do
+	    rl0=${sy#*:}; sy=${sy%%:*}
+	    local se=""; [ "$sy" = MinS ] && se="-se"
+	    if perl "$prog" --mock --sim $sm -ss $sy $se --comp 0,0,1 -n 100 -l 35 -rl $rl0 \
+		    -o "$W/ssmock" "$IN" >"$W/garg-ssmock.out" 2>"$W/garg-ssmock.err" \
+		&& grep -q -- "-ss $sy .*-l $rl0 " "$W/garg-ssmock.err"; then
+		nok=$((nok+1))
+	    else
+		nbad="$nbad $sy"
+	    fi
+	done
+	eq "--sim $sm accepts the 11 -ss systems of art_illumina at their longest read length" "11" "$nok${nbad:+ (failed:$nbad)}"
+    done
+    if [ -n "$sims" ]; then
+	sm=${sims##* }
+	run garg-ss-mins perl "$prog" --mock --sim $sm -ss MinS -rl 50 --comp 0,0,1 -n 100 -l 35 -o "$W/ssmock" "$IN"
+	ne "-ss MinS is refused for paired-end reads (single-end profile only)" 0 "$RC"
+	run garg-ss-long perl "$prog" --mock --sim $sm -ss NS50 -rl 76 --comp 0,0,1 -n 100 -l 35 -o "$W/ssmock" "$IN"
+	ne "a read length beyond the system's longest profile is refused" 0 "$RC"
+	run garg-ss-bad perl "$prog" --mock --sim $sm -ss XYZ --comp 0,0,1 -n 100 -l 35 -o "$W/ssmock" "$IN"
+	ne "an unknown -ss is refused" 0 "$RC"
+	run garg-ss-def perl "$prog" --mock --sim $sm -ss GA1 --comp 0,0,1 -n 100 -l 35 -o "$W/ssmock" "$IN"
+	if [ "$RC" -eq 0 ] && grep -q -- "-ss GA1 .*-l 44 " "$W/garg-ss-def.err"; then
+	    pass "without -rl, -ss GA1 uses its longest read length (44bp) instead of the default 75bp"
+	else
+	    fail "without -rl, -ss GA1 uses its longest read length (44bp) instead of the default 75bp" "$(lasterr garg-ss-def)"
+	fi
+	run garg-ss-se perl "$prog" --mock --sim $sm -ss HS25 -se -rl 150 --comp 0,0,1 -n 100 -l 35 -o "$W/ssmock" "$IN"
+	ok "-ss HS25 takes 150bp single-end reads, as art_illumina does" "$RC" "$(lasterr garg-ss-se)"
+    fi
+    if [ -n "$HAVEART" ] && [ -n "$HAVESS" ]; then
+	run garg-ga1-art perl "$prog" --sim art -ss GA1 --comp 0,0,1 -n 100 -l 35 --seed 5 -o "$W/ga1art" "$IN"
+	run garg-ga1-ss perl "$prog" --sim seqsim -ss GA1 --comp 0,0,1 -n 100 -l 35 --seed 5 -o "$W/ga1ss" "$IN"
+	if [ -s "$W/ga1art_s1.fq.gz" ]; then
+	    eq "-ss GA1: --sim seqsim and --sim art give the same 44bp reads" \
+	       "$(gzip -cd "$W/ga1art_s1.fq.gz" | md5sum) $(gzip -cd "$W/ga1art_s2.fq.gz" | md5sum)" \
+	       "$(gzip -cd "$W/ga1ss_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/ga1ss_s2.fq.gz" 2>/dev/null | md5sum)"
+	else
+	    fail "-ss GA1: --sim seqsim and --sim art give the same 44bp reads" "$(lasterr garg-ga1-art)"
+	fi
+    fi
+
     # --- --sim seqsim -----------------------------------------------------
     if [ -z "$HAVESS" ]; then
 	skip "gargammel.pl --sim seqsim" "seqSim is not built"
