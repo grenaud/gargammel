@@ -32,7 +32,7 @@ BibTeX:
   volume    = {33},
   number    = {4},
   pages     = {577--579},
-  publisher = {Oxford University Press},
+  publisher = {{Oxford University Press}},
   doi       = {10.1093/bioinformatics/btw670},
   url       = {https://doi.org/10.1093/bioinformatics/btw670}
 }
