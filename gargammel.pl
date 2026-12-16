@@ -151,7 +151,7 @@ sub listdir {
     }
   }
   close(DIR);
-  return @arrayToReturn;
+  return sort @arrayToReturn;   # sorted: readdir() order depends on the filesystem, and seeds are handed out in this order
 }
 
 
@@ -176,7 +176,7 @@ sub listdirFai {
     }
   }
   close(DIR);
-  return @arrayToReturn;
+  return sort @arrayToReturn;   # sorted: readdir() order depends on the filesystem, and seeds are handed out in this order
 }
 
 sub listdirFa {
@@ -205,7 +205,7 @@ sub listdirFa {
     }
   }
   close(DIR);
-  return @arrayToReturn;
+  return sort @arrayToReturn;   # sorted: readdir() order depends on the filesystem, and seeds are handed out in this order
 }
 
 
@@ -232,7 +232,7 @@ sub listdirCdir {
     }
   }
   close(DIR);
-  return @arrayToReturn;
+  return sort @arrayToReturn;   # sorted: readdir() order depends on the filesystem, and seeds are handed out in this order
 }
 
 
@@ -453,6 +453,8 @@ sub usage
                                         \twill decrease the rate of such errors and a negative one will increase it.
         -qs     [factor]                \tIncrease error rate for forward reads by a factor of 1/(10^([factor]/10)) (Default: ".$qs.")
         -qs2    [factor]                \tIncrease error rate for reverse reads by a factor of 1/(10^([factor]/10)) (Default: ".$qs2.")
+                                        \tWith --sim art, -qs and -qs2 are limited to 37 (art_illumina reads past its
+                                        \tquality table above that); --sim seqsim accepts up to 93.
 
 	--noindel                       \tDo not simulate sequencing insertions and deletions, only
 	                                \tsubstitutions. art uses a per-base rate of 9e-5 (ins) and
@@ -589,6 +591,12 @@ if($sim eq "seqsim"){
   fileExists($adptsim);
   if( !(-e $artprog) ){
     die "--sim art needs ART's art_illumina (".$artprog."), which 'make' does not build: run 'make art', or use --sim seqsim, which gives the same reads\n";
+  }
+  #art_illumina keeps 80 entries (0..79) for the error probability of each quality and
+  #only clamps shifted qualities at 93, so a profile quality of up to 42 (the HiSeq X
+  #profiles) shifted by more than 37 reads past the end of its table
+  if( ($qs > 37) || ($qs2 > 37) ){
+    die "-qs and -qs2 above 37 are not supported with --sim art (art_illumina reads past its quality table when a quality reaches 80); use --sim seqsim, which accepts up to 93\n";
   }
 }else{
   die "--sim must be seqsim or art, not ".$sim."\n";
@@ -985,7 +993,7 @@ my @arrayofFilesbactLFromListW;
 my @arrayofFilesbactLFromListB;
 my @arrayofFilesbactLFromListP;
 #maps an index in the bact/list arrays to the index of the same fasta in @arrayofFilesbact
-#the former follows the order of the lines in bact/list, the latter the order of readdir()
+#the former follows the order of the lines in bact/list, the latter the sorted order of the file names
 my @arrayofFilesbactLFromListIdx;
 
 if($compB>0){

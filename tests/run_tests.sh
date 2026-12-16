@@ -1870,6 +1870,41 @@ test_gargammel() {
     run garg-sim-bad perl "$prog" --mock --sim foo $SEEDARGS -o "$W/simbad" "$IN"
     ne "an unknown --sim is refused" 0 "$RC"
 
+    # --- the order of the files in a directory must not matter -------------
+    # The derived seeds (seed + counter), the choice of the contaminant of
+    # each fragment and the haplotypes of a diploid endo/ followed the order
+    # in which readdir() returned the files, which depends on the file system.
+    # The lists are sorted now: same genomes, created in the opposite order,
+    # same seed, same commands and same reads.
+    local IN2="$W/inputfolder2" f
+    mkdir -p "$IN2/endo" "$IN2/cont" "$IN2/bact"
+    for f in bact/list bact/bact.1.fa cont/cont.2.fa cont/cont.1.fa endo/endo.2.fa endo/endo.1.fa; do
+	cp "$IN/$f" "$IN2/$f"
+    done
+    local ORDARGS="--comp 0.2,0.3,0.5 -n 3000 -l 35 -damage 0.03,0.4,0.01,0.3 -rl 40 --seed 31337"
+    run garg-ord1 perl "$prog" --mock $ORDARGS -o "$W/ordmock1" "$IN"
+    run garg-ord2 perl "$prog" --mock $ORDARGS -o "$W/ordmock2" "$IN2"
+    ordcmds() { cat "$W/$1.out" "$W/$1.err" | grep -E 'fragSim|deamSim' \
+		| sed -e "s#$IN2#DIR#g" -e "s#$IN#DIR#g" -e "s#$W/ordmock[12]#OUT#g"; }
+    if [ -n "$(ordcmds garg-ord1)" ]; then
+	eq "same files created in another order give the same fragSim and deamSim commands (seeds, counts, files)" \
+	   "$(ordcmds garg-ord1 | md5sum)" "$(ordcmds garg-ord2 | md5sum)"
+    else
+	fail "same files created in another order give the same commands" "no fragSim command in the --mock output"
+    fi
+    if ordcmds garg-ord2 | grep -- '-tag c1 ' | grep -q 'cont\.1\.fa' \
+	    && ordcmds garg-ord2 | grep -- '-tag c2 ' | grep -q 'cont\.2\.fa'; then
+	pass "the contaminant genomes are taken in name order (c1 is cont.1.fa, c2 is cont.2.fa)"
+    else
+	fail "the contaminant genomes are taken in name order" "$(ordcmds garg-ord2 | grep -- '-tag c' | head -3)"
+    fi
+    run garg-ordA perl "$prog" $ORDARGS -o "$W/ordA" "$IN"
+    run garg-ordB perl "$prog" $ORDARGS -o "$W/ordB" "$IN2"
+    eq "same files created in another order give the same reads" \
+       "$(gzip -cd "$W/ordA_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/ordA_s2.fq.gz" 2>/dev/null | md5sum)" \
+       "$(gzip -cd "$W/ordB_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/ordB_s2.fq.gz" 2>/dev/null | md5sum)"
+    ne "  ... and there are reads to compare" "$(printf '' | md5sum)" "$(gzip -cd "$W/ordA_s1.fq.gz" 2>/dev/null | md5sum)"
+
     # --threads: seqSim -t, 2 by default; the reads do not depend on it
     if grep 'src/seqSim ' "$W/garg-sim-mock.err" | grep -q -- ' -t 2 '; then
 	pass "seqSim is given -t 2 by default"
@@ -1900,6 +1935,12 @@ test_gargammel() {
 	else
 	    fail "--sim art ignores --threads, with a warning" "$(lasterr garg-thr-art)"
 	fi
+	run garg-qs-art perl "$prog" --mock --sim art $SEEDARGS -qs 38 -o "$W/qsart" "$IN"
+	ne "--sim art refuses -qs above 37 (art_illumina reads past its quality table)" 0 "$RC"
+	run garg-qs2-art perl "$prog" --mock --sim art $SEEDARGS -qs2 40 -o "$W/qs2art" "$IN"
+	ne "--sim art refuses -qs2 above 37" 0 "$RC"
+	run garg-qs-art-ok perl "$prog" --mock --sim art $SEEDARGS -qs 37 -qs2 37 -o "$W/qsartok" "$IN"
+	ok "--sim art accepts -qs 37 and -qs2 37" "$RC" "$(lasterr garg-qs-art-ok)"
     fi
 
     run garg-ss1 perl "$prog" --sim seqsim $SEEDARGS --seed 31337 -o "$W/ss1" "$IN"
