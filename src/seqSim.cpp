@@ -310,7 +310,18 @@ private:
 class OutSink {
 public:
     OutSink() : fd(-1), gz(false), level(6), threads(1), name("") {}
-    ~OutSink(){ close(); }
+    // A destructor must not throw: while an error unwinds the stack, close()
+    // would flush again, and a failed compression block rethrows its error
+    // from the future, which ends in std::terminate.  So during an error the
+    // file is just closed, without flushing and without leaving
+    // g_open_outputs: it holds only part of the reads, and fatal() says so.
+    ~OutSink(){
+        if(std::uncaught_exception()){
+            if(fd >= 0){ ::close(fd); fd = -1; }
+            return;
+        }
+        try{ close(); }catch(...){}
+    }
 
     void open(const string& spec, bool compress, int lvl, int nthreads){
         name = spec;

@@ -41,9 +41,20 @@
 #     starts at i=0.  This is the one change here that alters the reads: output
 #     is no longer byte-identical to stock ART unless -ir/-dr/-ir2/-dr2 are 0.
 #
+#
+#   * Infinite loop in the deletion code (seqRead.cpp, get_indel and get_indel_2).
+#     The tables of insertion/deletion probabilities are read_len entries long, and
+#     entry i places i+1 deletions, which need i+1 distinct positions among
+#     1..read_len-2 (get_indel_2: among those not already holding an insertion).
+#     The last entries are drawn only when the random number is exactly 0 (one
+#     draw in 2^31), and then the loop that looks for free positions never ends.
+#     This hung a run of 75bp reads after about 1.2 million of them.  Such an
+#     entry is now skipped after the draw, so the random stream is unchanged and
+#     the reads are those of an unpatched run that did not hang.
+#
 diff -ruN a/art_illumina_src/art.h b/art_illumina_src/art.h
---- a/art_illumina_src/art.h	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/art.h	2026-08-17 19:59:11.039129744 +0000
+--- a/art_illumina_src/art.h	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/art.h	2026-12-16 14:08:47.926514497 -0500
 @@ -43,9 +43,35 @@
  
  using namespace std;
@@ -146,8 +157,8 @@ diff -ruN a/art_illumina_src/art.h b/art_illumina_src/art.h
          if(ref_seq[i]=='N') num_n--;
        }
 diff -ruN a/art_illumina_src/art_illumina.cpp b/art_illumina_src/art_illumina.cpp
---- a/art_illumina_src/art_illumina.cpp	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/art_illumina.cpp	2026-08-17 19:59:11.040129742 +0000
+--- a/art_illumina_src/art_illumina.cpp	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/art_illumina.cpp	2026-12-16 14:08:47.926808049 -0500
 @@ -25,6 +25,7 @@
  #include <sstream>
  #include <string>
@@ -974,8 +985,8 @@ diff -ruN a/art_illumina_src/art_illumina.cpp b/art_illumina_src/art_illumina.cp
      }    
  
 diff -ruN a/art_illumina_src/artio.cpp b/art_illumina_src/artio.cpp
---- a/art_illumina_src/artio.cpp	1970-01-01 00:00:00.000000000 +0000
-+++ b/art_illumina_src/artio.cpp	2026-08-17 19:59:11.040129742 +0000
+--- a/art_illumina_src/artio.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/art_illumina_src/artio.cpp	2026-12-16 14:08:47.927315516 -0500
 @@ -0,0 +1,184 @@
 +/*
 + * artio.cpp -- see artio.h
@@ -1162,8 +1173,8 @@ diff -ruN a/art_illumina_src/artio.cpp b/art_illumina_src/artio.cpp
 +    return flush_buffer() ? 0 : -1;
 +}
 diff -ruN a/art_illumina_src/artio.h b/art_illumina_src/artio.h
---- a/art_illumina_src/artio.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/art_illumina_src/artio.h	2026-08-17 19:59:11.040129742 +0000
+--- a/art_illumina_src/artio.h	1969-12-31 19:00:00.000000000 -0500
++++ b/art_illumina_src/artio.h	2026-12-16 14:08:47.927490657 -0500
 @@ -0,0 +1,96 @@
 +/*
 + * artio.h -- I/O helpers for ART: transparent gzip, and stdin/stdout/file
@@ -1262,8 +1273,8 @@ diff -ruN a/art_illumina_src/artio.h b/art_illumina_src/artio.h
 +    ArtOutBuf buf_;
 +};
 diff -ruN a/art_illumina_src/artrand.h b/art_illumina_src/artrand.h
---- a/art_illumina_src/artrand.h	1970-01-01 00:00:00.000000000 +0000
-+++ b/art_illumina_src/artrand.h	2026-08-17 19:59:11.040129742 +0000
+--- a/art_illumina_src/artrand.h	1969-12-31 19:00:00.000000000 -0500
++++ b/art_illumina_src/artrand.h	2026-12-16 14:08:47.927599685 -0500
 @@ -0,0 +1,90 @@
 +/*
 + * artrand.h -- reproducible replacement for srand()/rand() in ART.
@@ -1356,8 +1367,8 @@ diff -ruN a/art_illumina_src/artrand.h b/art_illumina_src/artrand.h
 +    return (v > (double)t) ? (double)(t + 1) : (double)t;
 +}
 diff -ruN a/art_illumina_src/empdist.cpp b/art_illumina_src/empdist.cpp
---- a/art_illumina_src/empdist.cpp	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/empdist.cpp	2026-08-17 19:59:11.040129742 +0000
+--- a/art_illumina_src/empdist.cpp	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/empdist.cpp	2026-12-16 14:08:47.927768006 -0500
 @@ -262,115 +262,161 @@
     return true;
  }
@@ -1571,8 +1582,8 @@ diff -ruN a/art_illumina_src/empdist.cpp b/art_illumina_src/empdist.cpp
      }
      return true;
 diff -ruN a/art_illumina_src/empdist.h b/art_illumina_src/empdist.h
---- a/art_illumina_src/empdist.h	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/empdist.h	2026-08-17 19:59:11.046129730 +0000
+--- a/art_illumina_src/empdist.h	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/empdist.h	2026-12-16 14:08:47.932422667 -0500
 @@ -11,6 +11,7 @@
  #include <map>
  #include <cmath>
@@ -1679,8 +1690,8 @@ diff -ruN a/art_illumina_src/empdist.h b/art_illumina_src/empdist.h
      string machinetype;
      string comb_sym;
 diff -ruN a/art_illumina_src/readSeqFile.cpp b/art_illumina_src/readSeqFile.cpp
---- a/art_illumina_src/readSeqFile.cpp	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/readSeqFile.cpp	2026-08-17 19:59:11.049129724 +0000
+--- a/art_illumina_src/readSeqFile.cpp	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/readSeqFile.cpp	2026-12-16 14:08:47.933034581 -0500
 @@ -1,8 +1,8 @@
  /*
   * >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -1932,8 +1943,8 @@ diff -ruN a/art_illumina_src/readSeqFile.cpp b/art_illumina_src/readSeqFile.cpp
      return true;
  }
 diff -ruN a/art_illumina_src/readSeqFile.h b/art_illumina_src/readSeqFile.h
---- a/art_illumina_src/readSeqFile.h	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/readSeqFile.h	2026-08-17 19:59:11.049129724 +0000
+--- a/art_illumina_src/readSeqFile.h	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/readSeqFile.h	2026-12-16 14:08:47.933070192 -0500
 @@ -1,8 +1,8 @@
  /*
   * >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -2010,8 +2021,8 @@ diff -ruN a/art_illumina_src/readSeqFile.h b/art_illumina_src/readSeqFile.h
 +
  };
 diff -ruN a/art_illumina_src/samRead.cpp b/art_illumina_src/samRead.cpp
---- a/art_illumina_src/samRead.cpp	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/samRead.cpp	2026-08-17 19:59:11.049129724 +0000
+--- a/art_illumina_src/samRead.cpp	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/samRead.cpp	2026-12-16 14:08:47.933097461 -0500
 @@ -39,26 +39,26 @@
  
  void samHeader::printHeader(ostream& fout){
@@ -2055,10 +2066,15 @@ diff -ruN a/art_illumina_src/samRead.cpp b/art_illumina_src/samRead.cpp
 +       	fout<<qname<<"\t"<<flag<<"\t"<<rname<<"\t"<<pos<<"\t"<<mapQ<<"\t"<<cigar<<"\t"<<rNext<<"\t"<<pNext<<"\t"<<tLen<<"\t"<<seq<<"\t"<<qual<<"\n";
  }
 diff -ruN a/art_illumina_src/seqRead.cpp b/art_illumina_src/seqRead.cpp
---- a/art_illumina_src/seqRead.cpp	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/seqRead.cpp	2026-08-17 19:59:11.049129724 +0000
-@@ -31,7 +31,7 @@
+--- a/art_illumina_src/seqRead.cpp	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/seqRead.cpp	2026-12-16 14:08:59.249855148 -0500
+@@ -29,9 +29,12 @@
+     //deletion
+     for(int i=(int)del_rate.size()-1; i>=0; i--){
          if(del_rate[i]>=r_prob()){
++            //i+1 deletions need i+1 distinct positions in 1..read_len-2; with fewer
++            //the loop below never ends.  Skip the entry after the draw, so the random stream is unchanged
++            if(i+1>read_len-2) continue;
              del_len=i+1;
              for(int j=i; j>=0;){
 -                int pos=(int) floor((read_len-1)*r_prob()); //invalid deletion positions: 0 or read_len-1
@@ -2066,7 +2082,7 @@ diff -ruN a/art_illumina_src/seqRead.cpp b/art_illumina_src/seqRead.cpp
                  if(pos==0) continue;
                  if(indel.count(pos)==0){
                      indel[pos]='-';
-@@ -49,9 +49,9 @@
+@@ -49,9 +52,9 @@
          if(ins_rate[i]>=r_prob()){
              ins_len=i+1;
              for(int j=i; j>=0;){
@@ -2078,7 +2094,7 @@ diff -ruN a/art_illumina_src/seqRead.cpp b/art_illumina_src/seqRead.cpp
                      switch(base){
                                  case 1:
                                      indel[pos]='A';   break;
-@@ -81,9 +81,9 @@
+@@ -81,9 +84,9 @@
          if(ins_rate[i]>=r_prob()){
              ins_len=i+1;
              for(int j=i; j>=0;){
@@ -2090,8 +2106,15 @@ diff -ruN a/art_illumina_src/seqRead.cpp b/art_illumina_src/seqRead.cpp
                      switch(base){
                                  case 1:
                                      indel[pos]='A';   break;
-@@ -110,7 +110,7 @@
+@@ -108,9 +111,14 @@
+ 	if((read_len-del_len-ins_len)<(i+1)) continue; //ensure that enough unchanged position for mutation
+ 
          if(del_rate[i]>=r_prob()){
++            //the free positions are 1..read_len-2 not already holding an insertion; with fewer than
++            //i+1 of them the loop below never ends.  Skip the entry after the draw, so the random stream is unchanged
++            int freepos=0;
++            for(int k=1; k<=read_len-2; k++) if(indel.count(k)==0) freepos++;
++            if(i+1>freepos) continue;
              del_len=i+1;
              for(int j=i; j>=0;){
 -                int pos=(int) floor((read_len-1)*r_prob()); //invalid deletion positions: 0 or read_len-1
@@ -2100,8 +2123,8 @@ diff -ruN a/art_illumina_src/seqRead.cpp b/art_illumina_src/seqRead.cpp
                  if(indel.count(pos)==0){
                      indel[pos]='-';
 diff -ruN a/art_illumina_src/seqRead.h b/art_illumina_src/seqRead.h
---- a/art_illumina_src/seqRead.h	2016-06-06 02:33:07.000000000 +0000
-+++ b/art_illumina_src/seqRead.h	2026-08-17 19:59:56.230036912 +0000
+--- a/art_illumina_src/seqRead.h	2016-06-05 22:33:07.000000000 -0400
++++ b/art_illumina_src/seqRead.h	2026-12-16 14:08:47.933157845 -0500
 @@ -93,24 +93,35 @@
  
      //when max_num =-1, no limit on the number of indels 
@@ -2155,8 +2178,8 @@ diff -ruN a/art_illumina_src/seqRead.h b/art_illumina_src/seqRead.h
                          char achar=seq_read[pos];
                          while(seq_read[pos]==achar){ achar=rand_base(); }
 diff -ruN a/configure.ac b/configure.ac
---- a/configure.ac	2016-06-06 02:33:07.000000000 +0000
-+++ b/configure.ac	2026-08-17 19:59:11.056129709 +0000
+--- a/configure.ac	2016-06-05 22:33:07.000000000 -0400
++++ b/configure.ac	2026-12-16 14:08:47.933184164 -0500
 @@ -12,6 +12,8 @@
  AC_CHECK_LIB(m,main)
  AC_CHECK_LIB(gslcblas,main,,AC_MSG_ERROR([gslcblas not found]))
@@ -2167,8 +2190,8 @@ diff -ruN a/configure.ac b/configure.ac
  
  # Checks for typedefs, structures, and compiler characteristics.
 diff -ruN a/Makefile.am b/Makefile.am
---- a/Makefile.am	2016-06-06 02:33:07.000000000 +0000
-+++ b/Makefile.am	2026-08-17 19:59:11.056129709 +0000
+--- a/Makefile.am	2016-06-05 22:33:07.000000000 -0400
++++ b/Makefile.am	2026-12-16 14:08:47.933203441 -0500
 @@ -5,8 +5,10 @@
  
  bin_PROGRAMS = art_illumina art_454 art_SOLiD
@@ -2183,8 +2206,8 @@ diff -ruN a/Makefile.am b/Makefile.am
  		  art_454_src/art_454.cpp art_454_src/art.cpp art_454_src/read_profile.cpp art_454_src/readSeqFile.cpp art_454_src/seqRead.cpp  art_454_src/samRead.cpp
  
 diff -ruN a/Makefile.in b/Makefile.in
---- a/Makefile.in	2016-06-06 02:33:11.000000000 +0000
-+++ b/Makefile.in	2026-08-17 19:59:11.056129709 +0000
+--- a/Makefile.in	2016-06-05 22:33:11.000000000 -0400
++++ b/Makefile.in	2026-12-16 14:08:47.933244281 -0500
 @@ -116,9 +116,10 @@
  	art_illumina_src/empdist.$(OBJEXT) \
  	art_illumina_src/readSeqFile.$(OBJEXT) \
