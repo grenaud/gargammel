@@ -1,11 +1,36 @@
 gargammel release notes
 =====================================================================================
 
-Unreleased
+1.3.0
 -------------------------------------------------------------------------------------
 
+A feature release. gargammel no longer needs ART: the new program seqSim adds the adapters and simulates the
+sequencing in one step and gives the same reads as adptSim followed by art_illumina for the same `--seed`.
+seqProf builds quality profiles from your own data. The damage model, fragSim and deamSim are unchanged.
+If you build with `make`, nothing is downloaded beyond libgab and bamtools; `make art` and `--sim art` still work in this release.
+
+### Changed: the files of a directory are taken in sorted order, and a given --seed gives other reads than 1.2.1
+The lists of the FASTA files of `endo/`, `cont/`, `bact/` and of the cell directories were returned in the order `readdir()` gave them, which depends on the file system (ext4 hashes the names, tmpfs lists the newest file first, ZFS and Lustre have their own order). Three things followed that order:
+* the seeds: gargammel.pl hands out `seed + counter` to fragSim and deamSim in turn, so which genome got which seed depended on the listing;
+* the genome of each contaminant fragment, drawn by walking the cumulative sizes of `cont/` in listing order, so the number of fragments per genome changed (the expected abundances did not);
+* with a diploid `endo/`, which file became haplotype 1 and which haplotype 2.
+
+So the same command with the same `--seed` could give different reads on another file system, in a copy of the input folder, or when the files had been created in another order. The lists are now sorted by file name. The reads of a run are the same wherever the folder is, and a copy made in any order gives the same reads. For a directory with more than one FASTA file, the reads for a given `--seed` are not those of 1.2.1 and earlier (a directory of one file is unchanged). `bact/list` counts were not affected: they already followed the order of the lines of `list` (see 1.2.0 and 1.2.1). Tests: the same genomes created in opposite order give the same commands and the same reads.
+
+### Fixed: art_illumina could hang (--sim art)
+In the patched art_illumina, the loops that place deletions (`get_indel` and `get_indel_2` in `seqRead.cpp`) never ended when the draw selected a table entry that asks for more deletions than there are free positions in the read (1 to `read_len`-2, not already holding an insertion). This needs a random draw of exactly 0, about 2e-9 per read pair, one in 5e8 pairs: a run of 75bp reads hung after 1.2 million of them. Such an entry is now skipped after the draw, so the random stream, and the reads of every run that did not hang, are unchanged. seqSim already did this. The fix is in `patches/art_illumina_gargammel.patch`; a build harness that forces the draw hangs the old patched code and returns with the new one.
+
+### gargammel.pl: -qs and -qs2 with --sim art
+art_illumina keeps 80 entries for the error probability of the qualities and clamps shifted qualities only at 93, so a quality of 80 or more (a profile quality of up to 42 plus a shift of more than 37) reads past the end of the table. `--sim art` now refuses `-qs` and `-qs2` above 37. seqSim, the default, takes up to 93.
+
+### seqSim: an error while writing no longer aborts
+When an error happened after an output was opened (for example out of memory in a compression thread), the destructor of the output tried to flush again and a failed block's error was thrown from inside it, ending in `std::terminate` and a core dump. Now seqSim reports the error, and lists every output opened and not completed as incomplete.
+
+### Documentation
+README: the order of the files, the `--threads` default and how to share a machine or a Slurm allocation between runs, and a note on leeHom (`--seed`, which also makes its output independent of `-t`).
+
 ### The default simulator is now seqSim, and `make` no longer builds ART
-* gargammel.pl adds the adapters and simulates the sequencing with seqSim (`--sim seqsim`) whenever `src/seqSim` is built, which `make` does. seqSim gives the same reads as adptSim followed by art_illumina for the same `--seed` (byte for byte), so simulations do not change (except where art_illumina would have stopped with an error, see below); it is faster and writes no `_a.fa.gz` amplicon file.
+* gargammel.pl adds the adapters and simulates the sequencing with seqSim (`--sim seqsim`) whenever `src/seqSim` is built, which `make` does. seqSim gives the same reads as adptSim followed by art_illumina for the same `--seed` (byte for byte), so switching to seqSim does not change the reads (except where art_illumina would have stopped with an error, see below); it is faster and writes no `_a.fa.gz` amplicon file.
 * `make` builds the programs in `src/` (seqSim and seqProf included) and no longer downloads or builds ART, so the default build downloads nothing beyond libgab and bamtools, and needs no GSL.
 * To get the old behavior: `make art` downloads, patches and builds ART as before, and `gargammel.pl --sim art` then runs adptSim and art_illumina. `--sim art` is kept for this release and may be removed in a later one. Without seqSim built, gargammel.pl falls back to `--sim art`.
 * `make noart` and `make static-noart` still work, as aliases of `make` and `make static`. `make static` no longer includes ART; `make static-art` adds a static art_illumina.

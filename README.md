@@ -306,6 +306,16 @@ Here are further examples of usage:
 
 `gargammel.pl -n 1000000  --comp 0,0,1 -l 40 -rl 96      -ss HS25 --seed 31337 -o data/simulation data/`
 
+The FASTA files of `endo/`, `cont/` and `bact/` are taken in the order of their
+names, so the same `--seed` gives the same reads whatever the file system the
+files are on, and in whichever order they were copied or created. Before
+1.3.0 they were taken in the order the file system listed them, which is
+neither alphabetical nor the same on every file system: the seed each genome
+received, the genome each contaminant fragment came from and, with a diploid
+`endo/`, which file became haplotype 1 followed that order. A run with a given
+`--seed` and a directory of more than one file therefore does not give the same
+reads as 1.2.1 and earlier.
+
 `-ss` takes any of the sequencing systems whose quality profiles are built
 into art_illumina (and seqSim): GA1 (Genome Analyzer I, up to 44bp), GA2
 (Genome Analyzer II, 75bp), HS10 (HiSeq 1000, 100bp), HS20 (HiSeq 2000,
@@ -357,6 +367,15 @@ For a single-end run, drop `-p` and name the output file (seqSim writes
     src/fragSim -n 1000000 -l 45 --seed 1 ref.fa \
      | src/deamSim -damage 0.024,0.36,0.0097,0.68 --seed 2 /dev/stdin \
      | src/seqSim -ss HS25 -l 75 --adptseed 3 --seed 4 -i - -gz -o sim_s
+
+### Merging and trimming the simulated reads
+
+[leeHom](https://github.com/grenaud/leeHom) merges and trims paired-end reads,
+and is made for the adapters and the damage patterns that gargammel simulates.
+When two mates disagree at a base with the same quality, leeHom picks one of
+them at random, so its output differs between runs unless you give it
+`--seed`. With `--seed` the output is the same whatever the number of threads
+(`-t`).
 
 ### Keeping the intermediate files with tee
 
@@ -504,6 +523,12 @@ with `--seed` gives the same reads with either choice.
 threads compressing each output file; the reads are the same whatever the
 number. art_illumina compresses on one thread, so `--threads` is ignored with
 `--sim art`.
+
+The default of 2 means up to two compression threads for each output file, so
+four for a paired-end run, on top of the simulation itself. If you start several
+gargammel.pl runs on one machine, or inside one Slurm allocation, set `--threads`
+to the share each run gets (for example `--threads 1`, or the value of
+`--cpus-per-task` divided by the number of runs).
 
 On its own, the one-line pipeline above becomes:
 
