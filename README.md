@@ -586,7 +586,7 @@ the end of its error-rate table for quality scores of 80 and above, which
 take `-qs` shifts of about +40. seqSim uses 10^(-Q/10) there.
 
 seqSim is derived from ART and distributed, like ART, under the GNU GPL version
-3. The algorithm and the quality profiles (`src/seqsim_profiles/`, embedded in
+3 or later. The algorithm and the quality profiles (`src/seqsim_profiles/`, embedded in
 `src/seqSimProfiles.cpp` by `src/seqsim_profiles/embed_profiles.pl`) are those
 of art_illumina (ART MountRainier 2016-06-05, Copyright (c) 2008-2016 Weichun
 Huang). If you use seqSim, please cite ART as well as gargammel:

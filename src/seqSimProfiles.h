@@ -4,7 +4,7 @@
  * The data (src/seqSimProfiles.cpp, generated from the .txt files in src/seqsim_profiles/
  * by src/seqsim_profiles/embed_profiles.pl) are the empirical quality-score
  * profiles of ART (art_illumina, MountRainier 2016-06-05), Copyright (c)
- * 2008-2016 Weichun Huang, distributed under the GNU GPL version 3.
+ * 2008-2016 Weichun Huang, distributed under the GNU GPL version 3 or later.
  *
  * Huang W, Li L, Myers JR, Marth GT. "ART: a next-generation sequencing read
  * simulator." Bioinformatics 28.4 (2012): 593-594.
