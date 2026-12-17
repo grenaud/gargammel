@@ -9,9 +9,9 @@ use List::Util qw(min max);
 use Scalar::Util qw(looks_like_number);
 use Data::Dumper;
 use File::Copy;
-use Time::HiRes qw/ time sleep /;
+use Time::HiRes qw/ time sleep /; use POSIX (); use File::Temp ();
 
-my $mock =0;
+my $mock =0; my (%fragjobs, %deamjob);   # the commands of the fragSim and deamSim stages, see runFragDeamStages()
 
 
 sub checkDeamParam{
@@ -95,13 +95,13 @@ sub shq{
 }
 
 sub runcmd{
-  my ($cmdtorun) = @_;
+  my ($cmdtorun, $exectorun, $statusgiven) = @_;   # runs $exectorun instead if given; see runFragDeamStages() for $statusgiven
 
-  print STDERR "running cmd ". $cmdtorun."\n";
+  print STDERR "running cmd ". $cmdtorun."\n" if(!(defined $statusgiven));
   if($mock != 1){
-    my @argstorun = ( "bash", "-c", $cmdtorun );
+    my @argstorun = ( "bash", "-c", (defined $exectorun ? $exectorun : $cmdtorun) );
 
-    if(system(@argstorun) != 0){
+    if( (defined $statusgiven ? ($? = $statusgiven) : system(@argstorun)) != 0 ){
       die "system  cmd $cmdtorun failed: $?"
     }else{
     }
@@ -1664,7 +1664,7 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 	$cmd1 .= " -uniq ";
       }
 
-      $cmd1 .= "  ".shq($arrayofFilesendo[0])." |gzip ";
+      my $prod1 = $cmd1."  ".shq($arrayofFilesendo[0]); my $op1 = ($firstCmdFrag ? ">" : ">>"); $cmd1 = $prod1." |gzip ";
       if($firstCmdFrag){
 	$cmd1 .= " > ";
 	$firstCmdFrag=0;
@@ -1673,7 +1673,7 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
       }
       $cmd1 .= "  ".shq($outputprefix.".e.fa.gz")."";
 
-      runcmd($cmd1);
+      addFragJob("e", $cmd1, $prod1, $op1, $outputprefix.".e.fa.gz");
 
       my $cmd2="".shq($fragsim).seedArg("--seed")." -tag e2_".$i." -n ".$numberOfFragmentsE2;
 
@@ -1702,8 +1702,8 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 	$cmd2 .= " -uniq ";
       }
 
-      $cmd2.=" ".shq($arrayofFilesendo[1])." |gzip >> ".shq($outputprefix.".e.fa.gz")."";
-      runcmd($cmd2);
+      my $prod2 = $cmd2." ".shq($arrayofFilesendo[1]); $cmd2 = $prod2." |gzip >> ".shq($outputprefix.".e.fa.gz")."";
+      addFragJob("e", $cmd2, $prod2, ">>", $outputprefix.".e.fa.gz");
 
       #haploid mode
     } else {
@@ -1740,14 +1740,14 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 	  }
 	}
       }
-      $cmd1 .= "  ".shq($arrayofFilesendo[0])." | gzip > ".shq($outputprefix.".e.fa.gz")."";
-      runcmd($cmd1);
+      my $prod1 = $cmd1."  ".shq($arrayofFilesendo[0]); $cmd1 = $prod1." | gzip > ".shq($outputprefix.".e.fa.gz")."";
+      addFragJob("e", $cmd1, $prod1, ">", $outputprefix.".e.fa.gz");
 
     }
   }				#end for each cell
 } else {
   my $cmd1="touch ".shq($outputprefix.".e.fa.gz")."";
-  runcmd($cmd1);
+  addTouchJob("e", $cmd1, $outputprefix.".e.fa.gz");
 }
 
 #SELECTING CONTAMINANT FRAGMENTS
@@ -1784,7 +1784,7 @@ if ($#arrayofFilescont != -1 && $numberOfFragmentsC>0) {
     if($uniq){
       $cmd1 .= " -uniq ";
     }
-    $cmd1 .= "  ".shq($arrayofFilescont[$i])." | gzip ";
+    my $prod1 = $cmd1."  ".shq($arrayofFilescont[$i]); $cmd1 = $prod1." | gzip ";
     if($i==0){
       $cmd1 .= " >  ";
     }else{
@@ -1792,11 +1792,11 @@ if ($#arrayofFilescont != -1 && $numberOfFragmentsC>0) {
     }
 
     $cmd1.="".shq($outputprefix.".c.fa.gz")."";
-    runcmd($cmd1);
+    addFragJob("c", $cmd1, $prod1, ($i==0 ? ">" : ">>"), $outputprefix.".c.fa.gz");
   }
 } else {
   my $cmd1="touch ".shq($outputprefix.".c.fa.gz")."";
-  runcmd($cmd1);
+  addTouchJob("c", $cmd1, $outputprefix.".c.fa.gz");
 }
 
 #SELECTING BACTERIAL FRAGMENTS
@@ -1831,18 +1831,18 @@ if ($#arrayofFilesbact != -1 && $numberOfFragmentsB>0) {
     if($uniq){
       $cmd1 .= " -uniq ";
     }
-    $cmd1 .= "  ".shq($arrayofFilesbact[$i])." | gzip ";
+    my $prod1 = $cmd1."  ".shq($arrayofFilesbact[$i]); $cmd1 = $prod1." | gzip ";
     if($i==0){
       $cmd1 .= " >  ";
     }else{
       $cmd1 .= " >> ";
     }
     $cmd1 .= " ".shq($outputprefix.".b.fa.gz")."";
-    runcmd($cmd1);
+    addFragJob("b", $cmd1, $prod1, ($i==0 ? ">" : ">>"), $outputprefix.".b.fa.gz");
   }
 } else {
   my $cmd1="touch ".shq($outputprefix.".b.fa.gz")."";
-  runcmd($cmd1);
+  addTouchJob("b", $cmd1, $outputprefix.".b.fa.gz");
 }
 
 
@@ -1883,13 +1883,13 @@ if( (defined $matfilenonmeth)
     $cmde .= " -mapdamage ".shq($mapdamagee[0])." ".shq($mapdamagee[1])." ";
   }
 
-  $cmde.=" ".shq($outputprefix.".e.fa.gz")."  | gzip > ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmde);
+  my $pree = $cmde; $cmde.=" ".shq($outputprefix.".e.fa.gz")."  | gzip > ".shq($outputprefix."_d.fa.gz")."";
+  addDeamJob("e", $cmde, $pree, ">", $outputprefix.".e.fa.gz", $outputprefix."_d.fa.gz");
 }else{
 
   #no deamination on the endogenous
   my $cmde= "gzip -c -d  ".shq($outputprefix.".e.fa.gz")."  | gzip > ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmde);
+  addDeamJob("e", $cmde, undef, ">", $outputprefix.".e.fa.gz", $outputprefix."_d.fa.gz");
 
 }
 
@@ -1927,12 +1927,12 @@ if( (defined $matfilenonmeth)
     $cmdb .= " -mapdamage ".shq($mapdamageb[0])." ".shq($mapdamageb[1])." ";
   }
 
-  $cmdb.=" ".shq($outputprefix.".b.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmdb);
+  my $preb = $cmdb; $cmdb.=" ".shq($outputprefix.".b.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
+  addDeamJob("b", $cmdb, $preb, ">>", $outputprefix.".b.fa.gz", $outputprefix."_d.fa.gz");
 }else{
   #no deamination on the bacteria
   my $cmdb= "gzip -c -d  ".shq($outputprefix.".b.fa.gz")."  | gzip >> ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmdb);
+  addDeamJob("b", $cmdb, undef, ">>", $outputprefix.".b.fa.gz", $outputprefix."_d.fa.gz");
 }
 
 
@@ -1976,16 +1976,16 @@ if( (defined $matfilenonmeth)
     $cmdc .= " -mapdamage ".shq($mapdamagec[0])." ".shq($mapdamagec[1])." ";
   }
 
-  $cmdc.=" ".shq($outputprefix.".c.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmdc);
+  my $prec = $cmdc; $cmdc.=" ".shq($outputprefix.".c.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
+  addDeamJob("c", $cmdc, $prec, ">>", $outputprefix.".c.fa.gz", $outputprefix."_d.fa.gz");
 }else{
 
   #no deamination on the contaminant
   my $cmdec= "gzip -c -d  ".shq($outputprefix.".c.fa.gz")."  | gzip >> ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmdec);
+  addDeamJob("c", $cmdec, undef, ">>", $outputprefix.".c.fa.gz", $outputprefix."_d.fa.gz");
 
 }
-
+runFragDeamStages();   # runs the commands registered above
 if($sim eq "art"){
 
 ########################
@@ -2086,3 +2086,336 @@ if($se){
 }
 
 print STDERR "Program finished successfully\n";
+
+
+
+########################
+#                      #
+#  Running the fragSim #
+#  and deamSim stages  #
+#                      #
+########################
+
+# The subroutines below come after the main program so that every line above
+# keeps its number, and with it every message that names one.
+#
+# The commands of the fragSim and deamSim stages are registered by the code
+# above in the order in which they used to run one after the other, which
+# fixes the seed each one is given, and runFragDeamStages() then runs them.
+# Each one keeps "disp", the command as it is reported (and as --mock prints
+# it), and "exec", what is actually run when that differs.  Two things make
+# these stages faster without changing a byte of the files they write:
+#
+#  * When the .fa.gz of a group is a single gzip member, copying it into
+#    _d.fa.gz (no damage for that group) is a plain copy instead of
+#    "gzip -c -d X | gzip": that would recompress the very bytes gzip
+#    compressed into X, with the same gzip at the same level, and gzip stores
+#    neither a file name nor a time stamp when it compresses a pipe, so it
+#    gives back X byte for byte.
+#
+#  * With --threads 2 or more, the damage stage of a group runs alongside its
+#    fragSim stage: tee hands the fragments to deamSim (or, to copy several
+#    gzip members, to the gzip of the copy) as fragSim writes them, instead
+#    of deamSim reading them back from the .fa.gz once that is complete.  The
+#    two gzip passes, which take most of the time, then run at the same time.
+#    That is at most 4 processes doing real work (fragSim, deamSim and the
+#    two gzips; tee only copies), and one group at a time.  The groups run
+#    in the order endogenous, bacterial, contaminant, the order in which they
+#    are appended to _d.fa.gz.  The messages of the programs are held back
+#    as needed and printed in the order of the sequential run, and a failing
+#    command is reported by runcmd(), as before, once every command before it
+#    in that order has been reported.
+
+# A fragSim command: $prod is fragSim alone, whose output goes through gzip
+# to $out, with $op either ">" or ">>".
+sub addFragJob{
+  my ($grp, $disp, $prod, $op, $out) = @_;
+  push(@{ $fragjobs{$grp} }, { disp => $disp, exec => $disp, prod => $prod, op => $op, out => $out });
+}
+
+# A group without fragments: an empty .fa.gz.
+sub addTouchJob{
+  my ($grp, $disp, $out) = @_;
+  push(@{ $fragjobs{$grp} }, { disp => $disp, exec => $disp, touch => 1, out => $out });
+}
+
+# The damage stage of a group: $pre is the deamSim command without its input
+# file, or undef for a copy of $in to $out.
+sub addDeamJob{
+  my ($grp, $disp, $pre, $op, $in, $out) = @_;
+  $deamjob{$grp} = { disp => $disp, exec => $disp, pre => $pre, op => $op, in => $in, out => $out };
+}
+
+# Whether the concurrent run can be used: tee must be able to write to
+# /dev/fd/3 and carry on when that pipe closes (-p), deamSim must be able to
+# read /dev/stdin, every output file must be a plain file that can be
+# written, so that only a failure that cannot be foreseen stops the run
+# halfway, and none of them may be one of the input fasta files.  It leaves
+# $! and $? as they were, as the exit code of a later die depends on them.
+sub concurrentRunOK{
+  my (@inputs) = @_;
+  local $!;
+  local $?;
+
+  my @argstorun = ( "bash", "-c", "test -e /dev/stdin && tee -p /dev/fd/3 </dev/null >/dev/null 3>/dev/null 2>/dev/null" );
+  if(system(@argstorun) != 0){
+    return 0;
+  }
+
+  my %inputid;
+  foreach my $f (@inputs){
+    my @st = stat($f);
+    $inputid{ $st[0].":".$st[1] } = 1 if(@st);
+  }
+
+  foreach my $g ("e","b","c"){
+    foreach my $o ($fragjobs{$g}[0]{out}, $deamjob{$g}{out}){
+      return 0 if(-l $o);
+      my $existed = (-e $o);
+      if($existed){
+	my @st = stat($o);
+	return 0 if( !(-f $o) || !@st || $inputid{ $st[0].":".$st[1] } );
+      }
+      open(my $fh, ">>", $o) or return 0;
+      close($fh);
+      unlink($o) if(!$existed);
+    }
+  }
+  return 1;
+}
+
+sub runFragDeamStages{
+  # every command, in the order of the sequential run
+  my @order = ( @{ $fragjobs{"e"} }, @{ $fragjobs{"c"} }, @{ $fragjobs{"b"} },
+                $deamjob{"e"}, $deamjob{"b"}, $deamjob{"c"} );
+  for(my $i=0;$i<=$#order;$i++){
+    $order[$i]{idx} = $i;
+  }
+
+  # Every gzip warns when GZIP is set in the environment: then a copy keeps
+  # its two gzip runs, so as to give the same messages.
+  my $copyok = !(defined $ENV{"GZIP"});
+
+  my %stream;
+  foreach my $g ("e","b","c"){
+    my @f = @{ $fragjobs{$g} };
+    my $d = $deamjob{$g};
+    next if($f[0]{touch});
+    next if( !(defined $d->{pre}) && !$copyok );
+
+    # The .fa.gz is a single gzip member when the last command that wrote
+    # it truncated it.
+    if( !(defined $d->{pre}) && ($f[-1]{op} eq ">") ){
+      $d->{exec} = "cat ".shq($d->{in})." ".$d->{op}." ".shq($d->{out});
+    }
+
+    # The damage stage reads what the fragSim commands write only when the
+    # first one creates the .fa.gz and the others append to it.
+    if( ($f[0]{op} eq ">") && !(grep { $_->{op} ne ">>" } @f[1..$#f]) &&
+	( (defined $d->{pre}) || (scalar(@f) > 1) ) ){
+      $stream{$g} = 1;
+      foreach my $j (@f){
+	$j->{sexec} = $j->{prod}." | tee -p /dev/fd/3 | gzip ".$j->{op}." ".shq($j->{out});
+      }
+      if(defined $d->{pre}){
+	$d->{sexec} = $d->{pre}." /dev/stdin | gzip ".$d->{op}." ".shq($d->{out});
+      }else{
+	$d->{sexec} = "gzip ".$d->{op}." ".shq($d->{out});
+      }
+    }
+  }
+
+  # which output files there were before this run
+  my %existed;
+  {
+    local $!;
+    foreach my $j (@order){
+      $existed{ $j->{out} } = ( (-e $j->{out}) || (-l $j->{out}) ) ? 1 : 0;
+    }
+  }
+
+  my @inputs = (@arrayofFilesbact, @arrayofFilescont, @arrayofFilesendo);
+  foreach my $cellfiles (@arrayOfEndoCellFasta){
+    push(@inputs, @{ $cellfiles }) if(defined $cellfiles);
+  }
+
+  my $errdir;
+  if( ($mock != 1) && ($threads >= 2) && %stream && concurrentRunOK(@inputs) ){
+    local $!;
+    $errdir = eval { File::Temp::tempdir("gargammel_XXXXXX", TMPDIR => 1, CLEANUP => 1) };
+  }
+
+  if(!(defined $errdir)){
+    # one command after the other
+    foreach my $j (@order){
+      runcmd($j->{disp}, $j->{exec});
+    }
+    return;
+  }
+
+  my $errno = $!+0;
+
+  my %running;     # pid -> command
+  my $cursor = 0;  # the first command whose messages are not all printed
+  my $failed;      # the first command, in the sequential order, that failed
+
+  my $killall = sub {
+    my ($sig) = @_;
+    foreach my $pid (keys %running){
+      kill($sig, -$pid);   # the pipeline, in its process group
+      kill($sig, $pid);    # in case it has not made that group yet
+    }
+    foreach my $pid (keys %running){
+      waitpid($pid, 0);
+    }
+    %running = ();
+  };
+
+  my $reap = sub {
+    while( (my $pid = waitpid(-1, POSIX::WNOHANG())) > 0 ){
+      my $j = delete $running{$pid};
+      next if(!(defined $j));
+      $j->{status} = $?;
+      $j->{done}   = 1;
+      if( ($j->{status} != 0) && ( !(defined $failed) || ($j->{idx} < $failed) ) ){
+	$failed = $j->{idx};
+      }
+    }
+  };
+
+  my $copyerr = sub {
+    my ($j) = @_;
+    my $buf;
+    while( (my $n = sysread($j->{errfh}, $buf, 65536)) ){
+      print STDERR $buf;
+    }
+  };
+
+  # Prints what can be printed in the order of the sequential run, and
+  # reports the first command that failed as runcmd() does.
+  my $pump = sub {
+    while($cursor <= $#order){
+      my $j = $order[$cursor];
+      last if(!$j->{started});
+      if(!$j->{shown}){
+	print STDERR "running cmd ". $j->{disp}."\n";
+	$j->{shown} = 1;
+      }
+      $copyerr->($j);
+      last if(!$j->{done});
+      $copyerr->($j);
+      close($j->{errfh});
+      if($j->{status} != 0){
+	$killall->("TERM");
+	# The sequential run stops here: remove the files that only the
+	# commands after this one would have created.
+	my %written;
+	foreach my $k (@order[0..$j->{idx}]){
+	  $written{ $k->{out} } = 1;
+	}
+	foreach my $o (keys %existed){
+	  next if($existed{$o} || $written{$o});
+	  local $!;
+	  unlink($o);
+	}
+	$! = $errno;
+	runcmd($j->{disp}, undef, $j->{status});
+      }
+      $cursor++;
+    }
+  };
+
+  my $spawn = sub {
+    my ($j, $cmd, $stdin, $fd3) = @_;
+    my $errfile = $errdir."/".$j->{idx};
+    open(my $ew, ">", $errfile) or die "Cannot write to ".$errfile.": $!\n";
+    open(my $er, "<", $errfile) or die "Cannot read ".$errfile.": $!\n";
+    my $pid = fork();
+    die "Cannot fork: $!\n" if(!(defined $pid));
+    if($pid == 0){
+      foreach my $sig ("INT","TERM","HUP","CHLD"){
+	$SIG{$sig} = 'DEFAULT' if(ref($SIG{$sig}));
+      }
+      # its own process group, so that the whole pipeline can be stopped
+      setpgrp(0, 0);
+      # dup() gives descriptors that stay open across exec
+      my @dups = ( [ POSIX::dup(fileno($ew)), 2 ] );
+      push(@dups, [ POSIX::dup(fileno($stdin)), 0 ]) if(defined $stdin);
+      push(@dups, [ POSIX::dup(fileno($fd3)),   3 ]) if(defined $fd3);
+      foreach my $d (@dups){
+	POSIX::dup2($d->[0], $d->[1]);
+      }
+      foreach my $d (@dups){
+	POSIX::close($d->[0]) if(!(grep { $_->[1] == $d->[0] } @dups));
+      }
+      { no warnings 'exec'; exec("bash", "-c", $cmd); }
+      POSIX::_exit(127);
+    }
+    close($ew);
+    $j->{errfh}   = $er;
+    $j->{started} = 1;
+    $running{$pid} = $j;
+  };
+
+  my $waitfor = sub {
+    my ($j) = @_;
+    while(1){
+      $reap->();
+      $pump->();
+      last if($j->{done});
+      sleep(0.05);   # cut short by SIGCHLD
+    }
+  };
+
+  # A command runs only if no command before it in the sequential order has
+  # failed, as the sequential run stops there.
+  my $mayrun = sub {
+    my ($j) = @_;
+    return ( !(defined $failed) || ($j->{idx} < $failed) );
+  };
+
+  my %oldsig;
+  foreach my $sig ("INT","TERM","HUP"){
+    next if( (defined $SIG{$sig}) && ($SIG{$sig} eq 'IGNORE') );
+    $oldsig{$sig} = $SIG{$sig};
+    $SIG{$sig} = sub { $killall->($sig); die "Interrupted by SIG".$sig."\n"; };
+  }
+  $oldsig{"CHLD"} = $SIG{"CHLD"};
+  $SIG{"CHLD"} = sub { };
+
+  foreach my $g ("e","b","c"){
+    my @f = @{ $fragjobs{$g} };
+    my $d = $deamjob{$g};
+    if($stream{$g}){
+      my ($r, $w);
+      if($mayrun->($d)){
+	pipe($r, $w) or die "Cannot create a pipe: $!\n";
+	$spawn->($d, $d->{sexec}, $r, undef);
+	close($r);
+      }else{
+	open($w, ">", "/dev/null") or die "Cannot open /dev/null: $!\n";
+      }
+      foreach my $j (@f){
+	next if(!$mayrun->($j));
+	$spawn->($j, $j->{sexec}, undef, $w);
+	$waitfor->($j);
+      }
+      close($w);
+      $waitfor->($d) if($d->{started});
+    }else{
+      foreach my $j (@f, $d){
+	next if(!$mayrun->($j));
+	$spawn->($j, $j->{exec}, undef, undef);
+	$waitfor->($j);
+      }
+    }
+  }
+  # everything has run: print what is left, and report a failure
+  $pump->();
+
+  foreach my $sig (keys %oldsig){
+    $SIG{$sig} = (defined $oldsig{$sig}) ? $oldsig{$sig} : 'DEFAULT';
+  }
+  $! = $errno;
+  $? = 0;
+}
