@@ -94,6 +94,13 @@ static void fatal(const string& msg){
 
 static const int32_t ART_RAND_MAX = 2147483647;
 
+// keeps a rarely taken path out of the loop that calls it
+#if defined(__GNUC__)
+#define SEQSIM_NOINLINE __attribute__((noinline))
+#else
+#define SEQSIM_NOINLINE
+#endif
+
 class GlibcRand {
 public:
     explicit GlibcRand(unsigned int seed=1){ srand(seed); }
@@ -101,6 +108,7 @@ public:
     // glibc srand(): a Lehmer generator fills the state, then 310 values
     // are discarded.  A seed of 0 behaves like 1.
     void srand(unsigned int seed){
+        uint32_t r[31];
         r[0] = (seed == 0) ? 1u : seed;
         for(int i=1; i<31; i++){
             int32_t prev = (int32_t)r[i-1];
@@ -110,29 +118,100 @@ public:
             if(word < 0) word += 2147483647;
             r[i] = (uint32_t)word;
         }
-        f = 3;
-        rear = 0;
-        for(int i=0; i<310; i++) rand();
+        // glibc's ring buffer: x[n] = r[f] + r[rear] is stored in r[f]
+        size_t f = 3, rear = 0;
+        for(int i=0; i<310; i++){
+            r[f] += r[rear];
+            if(++f >= 31) f = 0;
+            if(++rear >= 31) rear = 0;
+        }
+        // the same state laid out linearly, oldest first: x[0] = x[n-31]
+        // is r[f], x[28] = x[n-3] is r[rear]
+        for(size_t k=0; k<HIST; k++) x[k] = r[(f + k) % 31];
+        pos = end = HIST;
     }
 
     // x[n] = x[n-3] + x[n-31] (mod 2^32), returning x[n] >> 1
     inline int32_t rand(){
-        uint32_t v = r[f] + r[rear];
-        r[f] = v;
-        if(++f >= 31) f = 0;
-        if(++rear >= 31) rear = 0;
-        return (int32_t)(v >> 1);
+        if(pos == end) refill();
+        return (int32_t)(x[pos++] >> 1);
     }
 
     // ART's r_prob(): uniform on [0,1], both ends included
     inline double prob(){ return rand() / (double)ART_RAND_MAX; }
 
+    // Draws one value at a time, j = 0, 1, ..., n-1, and stops after the
+    // first one with rand() <= thr[j]; returns that j, or n when none passed
+    // (all n draws are then used up).  The same draws, in the same order, as
+    // calling rand() in a loop.
+    inline size_t first_le(const int32_t* thr, size_t n){
+        size_t j = 0;
+        while(j < n){
+            if(pos == end) refill();
+            size_t m = end - pos;
+            if(m > n - j) m = n - j;
+            const uint32_t* p = x + pos;
+            const int32_t* t = thr + j;
+            size_t k = 0;
+            // eight at a time, without a branch per draw, until a group
+            // holds a draw that passes; then one at a time from there
+            for(; k + 8 <= m; k += 8){
+                unsigned hit = 0;
+                for(size_t u=0; u<8; u++) hit |= (unsigned)((int32_t)(p[k+u] >> 1) <= t[k+u]);
+                if(hit) break;
+            }
+            for(; k<m; k++){
+                if((int32_t)(p[k] >> 1) <= t[k]){ pos += k + 1; return j + k; }
+            }
+            pos += m;
+            j += m;
+        }
+        return n;
+    }
+
+    // For hot loops: the read position copied into a local, so that it
+    // stays in a register however the loop stores to memory; written back
+    // when the cursor goes out of scope.  Same values, same order as rand().
+    class Cursor {
+    public:
+        explicit Cursor(GlibcRand& gen) : g(gen), p(gen.pos), e(gen.end), x(gen.x) {}
+        ~Cursor(){ g.pos = p; }
+        inline int32_t rand(){
+            if(p == e){ g.pos = p; g.refill(); p = g.pos; e = g.end; }
+            return (int32_t)(x[p++] >> 1);
+        }
+        inline double prob(){ return rand() / (double)ART_RAND_MAX; }
+    private:
+        Cursor(const Cursor&);
+        Cursor& operator=(const Cursor&);
+        GlibcRand& g;
+        size_t p, e;
+        const uint32_t* x;
+    };
+
 private:
-    // the indices are size_t, not int, so that a store into r cannot alias
-    // them and force the compiler to reload them on every draw
-    uint32_t r[31];
-    size_t f;
-    size_t rear;
+    // The generator runs ahead in blocks: x[pos..end) are values computed
+    // but not handed out yet, each block followed on from the 31 values
+    // before it.  Values are handed out in the order they are computed, so
+    // the stream is exactly glibc's.
+    static const size_t HIST  = 31;
+    static const size_t BLOCK = 3 * 682;   // a multiple of 3
+    uint32_t x[HIST + BLOCK];
+    size_t pos, end;
+
+    // x[i] = x[i-3] + x[i-31], with the three running lags kept in
+    // registers rather than read back from the values just stored
+    SEQSIM_NOINLINE void refill(){
+        memmove(x, x + end - HIST, HIST * sizeof(uint32_t));
+        uint32_t a = x[HIST-3], b = x[HIST-2], c = x[HIST-1];
+        for(size_t i=HIST; i<HIST+BLOCK; i+=3){
+            a += x[i-HIST];   x[i]   = a;
+            b += x[i+1-HIST]; x[i+1] = b;
+            c += x[i+2-HIST]; x[i+2] = c;
+        }
+        pos = HIST;
+        end = HIST + BLOCK;
+    }
 };
 
 // ART's art_floor_nonneg() and art_ceil_nonneg(), for non-negative values
@@ -228,11 +307,11 @@ public:
             if(!skip_to_header()) return false;
             if(!read_line(header)) return false;
             if(header.empty()) continue;
-            string line;
             while(peek() >= 0 && peek() != '>'){
-                if(!read_line(line)) break;
-                if(!line.empty() && line[line.size()-1] == '\r') line.resize(line.size()-1);
-                seq.append(line);
+                // the line goes straight onto seq, less a trailing '\r'
+                size_t start = seq.size();
+                if(!append_line(seq)) break;
+                if(seq.size() > start && seq[seq.size()-1] == '\r') seq.resize(seq.size()-1);
             }
             return true;
         }
@@ -280,6 +359,10 @@ private:
     }
     bool read_line(string& line){
         line.clear();
+        return append_line(line);
+    }
+    // appends the rest of the line, without its '\n', to out
+    bool append_line(string& out){
         bool got = false;
         for(;;){
             if(bpos >= blen && !fill()) return got;
@@ -287,11 +370,11 @@ private:
             const void* nl = memchr(&buf[bpos], '\n', blen - bpos);
             if(nl != NULL){
                 size_t idx = (size_t)((const char*)nl - &buf[0]);
-                line.append(&buf[bpos], idx - bpos);
+                out.append(&buf[bpos], idx - bpos);
                 bpos = idx + 1;
                 return true;
             }
-            line.append(&buf[bpos], blen - bpos);
+            out.append(&buf[bpos], blen - bpos);
             bpos = blen;
         }
     }
@@ -309,7 +392,7 @@ private:
 
 class OutSink {
 public:
-    OutSink() : fd(-1), gz(false), level(6), threads(1), name("") {}
+    OutSink() : fd(-1), gz(false), level(6), threads(1), name(""), buf(NULL), len(0), cap(0), limit(PLAINBUF) {}
     // A destructor must not throw: while an error unwinds the stack, close()
     // would flush again, and a failed compression block rethrows its error
     // from the future, which ends in std::terminate.  So during an error the
@@ -318,9 +401,11 @@ public:
     ~OutSink(){
         if(std::uncaught_exception()){
             if(fd >= 0){ ::close(fd); fd = -1; }
+            free(buf);
             return;
         }
         try{ close(); }catch(...){}
+        free(buf);
     }
 
     void open(const string& spec, bool compress, int lvl, int nthreads){
@@ -336,15 +421,30 @@ public:
             fd = ::open(spec.c_str(), O_WRONLY|O_CREAT|O_TRUNC, 0666);
             if(fd < 0) fatal("cannot open output file "+spec+": "+strerror(errno));
         }
-        buf.reserve(gz ? GZBLOCK : PLAINBUF);
+        limit = gz ? GZBLOCK : PLAINBUF;
+        grow(limit);
         g_open_outputs.push_back(spec);
     }
 
     bool is_open() const { return fd >= 0; }
 
+    // A record is written straight into the buffer: room(n) gives space for
+    // n bytes at its end, commit(p) ends the record at p.  The buffer goes
+    // out once it holds `limit` bytes or more, after the record that reached
+    // that, so the blocks are the same as with write().
+    inline char* room(size_t n){
+        if(cap - len < n) grow(len + n);
+        return buf + len;
+    }
+    inline void commit(const char* p){
+        len = (size_t)(p - buf);
+        if(len >= limit) flush_block();
+    }
+
     inline void write(const char* s, size_t n){
-        buf.append(s, n);
-        if(buf.size() >= (gz ? GZBLOCK : PLAINBUF)) flush_block();
+        char* p = room(n);
+        memcpy(p, s, n);
+        commit(p + n);
     }
 
     void close(){
@@ -368,19 +468,31 @@ private:
     int level;
     int threads;
     string name;
-    string buf;
+    char* buf;          // malloc()ed, len bytes used of cap
+    size_t len, cap;
+    size_t limit;
     deque< future<string> > pending;
 
-    static string deflate_block(const string& in, int lvl){
+    void grow(size_t need){
+        size_t ncap = cap ? cap : limit;
+        while(ncap < need) ncap *= 2;
+        if(ncap == cap) return;
+        char* nb = (char*)realloc(buf, ncap);
+        if(nb == NULL) throw bad_alloc();
+        buf = nb;
+        cap = ncap;
+    }
+
+    static string deflate_block(const char* in, size_t n, int lvl){
         z_stream zs;
         memset(&zs, 0, sizeof(zs));
         // windowBits 15+16: a gzip header and trailer around raw deflate
         if(deflateInit2(&zs, lvl, Z_DEFLATED, 15+16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
             throw runtime_error("zlib could not start compressing (deflateInit2 failed)");
         string out;
-        out.resize(deflateBound(&zs, (uLong)in.size()));
-        zs.next_in   = (Bytef*)in.data();
-        zs.avail_in  = (uInt)in.size();
+        out.resize(deflateBound(&zs, (uLong)n));
+        zs.next_in   = (Bytef*)in;
+        zs.avail_in  = (uInt)n;
         zs.next_out  = (Bytef*)&out[0];
         zs.avail_out = (uInt)out.size();
         if(deflate(&zs, Z_FINISH) != Z_STREAM_END){ deflateEnd(&zs); throw runtime_error("zlib could not compress a block (deflate failed)"); }
@@ -408,29 +520,33 @@ private:
     }
 
     void flush_block(){
-        if(buf.empty()) return;
+        if(len == 0) return;
         if(!gz){
-            raw_write(buf.data(), buf.size());
-            buf.clear();
+            raw_write(buf, len);
+            len = 0;
             return;
         }
         if(threads <= 1){
-            string z = deflate_block(buf, level);
+            string z = deflate_block(buf, len, level);
             raw_write(z.data(), z.size());
-            buf.clear();
+            len = 0;
             return;
         }
         while((int)pending.size() >= threads) write_pending_front();
-        shared_ptr<string> block = make_shared<string>();
-        block->swap(buf);
-        buf.reserve(GZBLOCK);
+        // the block goes to the compressing thread, which frees it (and
+        // should the shared_ptr fail to be made, it frees it at once)
+        char* b = buf;
+        size_t n = len;
+        buf = NULL; len = 0; cap = 0;
+        shared_ptr<char> block(b, free);
+        grow(limit);
         int lvl = level;
         try{
-            pending.push_back(async(launch::async, [block, lvl](){ return deflate_block(*block, lvl); }));
+            pending.push_back(async(launch::async, [block, n, lvl](){ return deflate_block(block.get(), n, lvl); }));
         }catch(const system_error&){
             // no thread to be had: compress this block here, in order
             while(!pending.empty()) write_pending_front();
-            string z = deflate_block(*block, lvl);
+            string z = deflate_block(block.get(), n, lvl);
             raw_write(z.data(), z.size());
         }
     }
@@ -452,9 +568,9 @@ static const int MAX_QUAL = 93;
 struct PosDist {
     vector<int32_t> rmax;        // largest r whose cc is <= the breakpoint
     vector<unsigned char> qual;
-    vector<unsigned char> lut;   // per bucket of 2^LUT_SHIFT values of r, or LUT_NONE
 };
 static const int LUT_SHIFT = 20;
+static const uint32_t LUT_NBUCKET = ((uint32_t)ART_RAND_MAX >> LUT_SHIFT) + 1;
 static const unsigned char LUT_NONE = 255;
 
 static inline size_t dist_index(const PosDist& d, int32_t r){
@@ -464,16 +580,13 @@ static inline size_t dist_index(const PosDist& d, int32_t r){
     return idx;
 }
 
-static inline int dist_lookup(const PosDist& d, int32_t r){
-    unsigned char q = d.lut[(uint32_t)r >> LUT_SHIFT];
-    if(q != LUT_NONE) return q;
-    return d.qual[dist_index(d, r)];
-}
-
 struct Profile {
     string desc;
     vector< map<unsigned int, unsigned short> > maps;
     vector<PosDist> pos;
+    // the bucket tables of all positions in one array, LUT_NBUCKET entries
+    // per position: the quality of every r in the bucket, or LUT_NONE
+    vector<unsigned char> lut;
 };
 
 // art_illumina's empdist::read_emp_dist() with the combined ('.') profile:
@@ -566,8 +679,9 @@ static inline unsigned int draw_cc(int32_t r){
 }
 
 static void finalize_profile(Profile& prof){
-    const uint32_t nbucket = ((uint32_t)ART_RAND_MAX >> LUT_SHIFT) + 1;
+    const uint32_t nbucket = LUT_NBUCKET;
     prof.pos.assign(prof.maps.size(), PosDist());
+    prof.lut.assign(prof.maps.size() * (size_t)nbucket, LUT_NONE);
     for(size_t i=0; i<prof.maps.size(); i++){
         PosDist& d = prof.pos[i];
         for(map<unsigned int, unsigned short>::const_iterator it=prof.maps[i].begin(); it!=prof.maps[i].end(); ++it){
@@ -576,12 +690,12 @@ static void finalize_profile(Profile& prof){
             d.rmax.push_back(last_true([key](int32_t r){ return draw_cc(r) <= key; }));
             d.qual.push_back((unsigned char)it->second);
         }
-        d.lut.assign(nbucket, LUT_NONE);
+        unsigned char* lut = &prof.lut[i * (size_t)nbucket];
         for(uint32_t b=0; b<nbucket; b++){
             int32_t lo = (int32_t)(b << LUT_SHIFT);
             int32_t hi = (int32_t)min((uint32_t)ART_RAND_MAX, lo + (1u << LUT_SHIFT) - 1);
             size_t a = dist_index(d, lo), z = dist_index(d, hi);
-            if(a == z && d.qual[a] < LUT_NONE) d.lut[b] = d.qual[a];
+            if(a == z && d.qual[a] < LUT_NONE) lut[b] = d.qual[a];
         }
     }
 }
@@ -710,17 +824,31 @@ static void set_rate(int read_len, double p, vector<double>& rate, int max_num, 
     }
 }
 
-// rate[i] >= r_prob()  <=>  r <= thr[i]
+// rate[i] >= r_prob()  <=>  r <= thr[i].  The thresholds are kept in reverse
+// order, insR[j] = thr[n-1-j], since art_illumina tries the largest number of
+// indels first.
 struct IndelRates {
     vector<double> ins, del;
-    vector<int32_t> insT, delT;
+    vector<int32_t> insR, delR;
     void thresholds(){
-        insT.resize(ins.size());
-        delT.resize(del.size());
-        for(size_t i=0; i<ins.size(); i++){ double x = ins[i]; insT[i] = last_true([x](int32_t r){ return x >= r2prob(r); }); }
-        for(size_t i=0; i<del.size(); i++){ double x = del[i]; delT[i] = last_true([x](int32_t r){ return x >= r2prob(r); }); }
+        insR.resize(ins.size());
+        delR.resize(del.size());
+        for(size_t i=0; i<ins.size(); i++){ double x = ins[i]; insR[ins.size()-1-i] = last_true([x](int32_t r){ return x >= r2prob(r); }); }
+        for(size_t i=0; i<del.size(); i++){ double x = del[i]; delR[del.size()-1-i] = last_true([x](int32_t r){ return x >= r2prob(r); }); }
     }
 };
+
+// art_illumina's "for(i=n-1; i>=0; i--) if(r_prob() <= rate[i]) ...", drawing
+// for the i < lim only (i = n-1 down to 0 when lim >= n): the first i whose
+// draw passes, or -1 when none does.  One draw per i tried, as there.
+static inline int scan_rates(const vector<int32_t>& rev, int lim, GlibcRand& rng){
+    const int n = (int)rev.size();
+    const int top = (lim < n) ? lim : n;
+    if(top <= 0) return -1;
+    const size_t j0 = (size_t)(n - top);
+    const size_t j = j0 + rng.first_le(&rev[j0], (size_t)top);
+    return (j >= (size_t)n) ? -1 : n - 1 - (int)j;
+}
 
 // One read: its indels, keyed by alignment column as in art_illumina's
 // std::map<int,char> indel ('-' a deletion, a base an insertion).
@@ -760,35 +888,34 @@ static inline signed char ins_base(short b){
 static int get_indel(Read& rd, const IndelRates& rt, int read_len, GlibcRand& rng){
     rd.clear_indels();
     int ins_len = 0, del_len = 0;
-    for(int i=(int)rt.del.size()-1; i>=0; i--){
-        if(rng.rand() <= rt.delT[i]){
-            // positions 1..read_len-2 only; art_illumina would loop forever
-            // if asked for more deletions than that
-            if(i + 1 > read_len - 2) continue;
-            del_len = i + 1;
-            for(int j=i; j>=0;){
-                int pos = (int)floor_nonneg((read_len - 1) * rng.prob());
-                if(pos == 0) continue;
-                if(!rd.has(pos)){ rd.set(pos, '-'); j--; }
-            }
-            break;
+    for(int top=(int)rt.delR.size();;){
+        int i = scan_rates(rt.delR, top, rng);
+        if(i < 0) break;
+        // positions 1..read_len-2 only; art_illumina would loop forever
+        // if asked for more deletions than that (the draw is used up and
+        // the next smaller number tried)
+        if(i + 1 > read_len - 2){ top = i; continue; }
+        del_len = i + 1;
+        for(int j=i; j>=0;){
+            int pos = (int)floor_nonneg((read_len - 1) * rng.prob());
+            if(pos == 0) continue;
+            if(!rd.has(pos)){ rd.set(pos, '-'); j--; }
         }
+        break;
     }
-    for(int i=(int)rt.ins.size()-1; i>=0; i--){
-        if((read_len - del_len - ins_len) < (i + 1)) continue;
-        if(rng.rand() <= rt.insT[i]){
-            ins_len = i + 1;
-            for(int j=i; j>=0;){
-                int pos = (int)floor_nonneg(rng.prob() * read_len);
-                if(!rd.has(pos)){
-                    signed char b = ins_base((short)ceil_nonneg(rng.prob() * 4));
-                    // art_illumina records nothing for a draw of exactly 0
-                    // (and then aborts on the short read); use an A instead
-                    rd.set(pos, b ? b : 'A');
-                    j--;
-                }
+    // no draw for the i with (read_len - del_len - ins_len) < (i + 1)
+    int i = scan_rates(rt.insR, read_len - del_len, rng);
+    if(i >= 0){
+        ins_len = i + 1;
+        for(int j=i; j>=0;){
+            int pos = (int)floor_nonneg(rng.prob() * read_len);
+            if(!rd.has(pos)){
+                signed char b = ins_base((short)ceil_nonneg(rng.prob() * 4));
+                // art_illumina records nothing for a draw of exactly 0
+                // (and then aborts on the short read); use an A instead
+                rd.set(pos, b ? b : 'A');
+                j--;
             }
-            break;
         }
     }
     return ins_len - del_len;
@@ -799,35 +926,40 @@ static int get_indel(Read& rd, const IndelRates& rt, int read_len, GlibcRand& rn
 static int get_indel_2(Read& rd, const IndelRates& rt, int read_len, GlibcRand& rng){
     rd.clear_indels();
     int ins_len = 0, del_len = 0;
-    for(int i=(int)rt.ins.size()-1; i>=0; i--){
-        if(rng.rand() <= rt.insT[i]){
-            ins_len = i + 1;
-            for(int j=i; j>=0;){
-                int pos = (int)floor_nonneg(rng.prob() * read_len);
-                if(!rd.has(pos)){
-                    signed char b = ins_base((short)ceil_nonneg(rng.prob() * 4));
-                    rd.set(pos, b ? b : 'A');
-                    j--;
-                }
+    int i = scan_rates(rt.insR, INT_MAX, rng);
+    if(i >= 0){
+        ins_len = i + 1;
+        for(int j=i; j>=0;){
+            int pos = (int)floor_nonneg(rng.prob() * read_len);
+            if(!rd.has(pos)){
+                signed char b = ins_base((short)ceil_nonneg(rng.prob() * 4));
+                rd.set(pos, b ? b : 'A');
+                j--;
             }
-            break;
         }
     }
-    for(int i=(int)rt.del.size()-1; i>=0; i--){
-        if(del_len == ins_len) break;
-        if((read_len - del_len - ins_len) < (i + 1)) continue;
-        if(rng.rand() <= rt.delT[i]){
-            int freepos = 0;
-            for(int k=1; k<=read_len-2; k++) if(!rd.has(k)) freepos++;
-            if(i + 1 > freepos) continue;   // would never terminate in art_illumina
-            del_len = i + 1;
-            for(int j=i; j>=0;){
-                int pos = (int)floor_nonneg((read_len - 1) * rng.prob());
-                if(pos == 0) continue;
-                if(!rd.has(pos)){ rd.set(pos, '-'); j--; }
-            }
-            break;
+    // art_illumina stops before any draw while del_len == ins_len, so only
+    // after an insertion; no draw for the i with
+    // (read_len - del_len - ins_len) < (i + 1)
+    if(ins_len == 0) return 0;
+    int freepos = -1;
+    for(int top=read_len - ins_len;;){
+        int k = scan_rates(rt.delR, top, rng);
+        if(k < 0) break;
+        if(freepos < 0){
+            freepos = 0;
+            for(int c=1; c<=read_len-2; c++) if(!rd.has(c)) freepos++;
         }
+        // would never terminate in art_illumina (the draw is used up and the
+        // next smaller number tried)
+        if(k + 1 > freepos){ top = k; continue; }
+        del_len = k + 1;
+        for(int j=k; j>=0;){
+            int pos = (int)floor_nonneg((read_len - 1) * rng.prob());
+            if(pos == 0) continue;
+            if(!rd.has(pos)){ rd.set(pos, '-'); j--; }
+        }
+        break;
     }
     return ins_len - del_len;
 }
@@ -897,13 +1029,23 @@ static double PROB_ERR[MAX_QUAL+1];
 // r_prob() < PROB_ERR[q]  <=>  r < ERR_THR[q]
 static int32_t ERR_THR[MAX_QUAL+1];
 
+// one draw per read position, in order
 static inline void draw_quals(Read& rd, const Profile& prof, int read_len, GlibcRand& rng){
-    for(int i=0; i<read_len; i++){
-        rd.q[i] = dist_lookup(prof.pos[i], rng.rand());
+    GlibcRand::Cursor c(rng);
+    const unsigned char* lut = prof.lut.data();
+    int* q = rd.q.data();
+    for(int i=0; i<read_len; i++, lut += LUT_NBUCKET){
+        int32_t r = c.rand();
+        unsigned char v = lut[(uint32_t)r >> LUT_SHIFT];
+        if(v == LUT_NONE){
+            const PosDist& d = prof.pos[i];
+            v = d.qual[dist_index(d, r)];
+        }
+        q[i] = v;
     }
 }
 
-static inline char rand_base(GlibcRand& rng){
+template <class Rng> static inline char rand_base(Rng& rng){
     switch((short)ceil_nonneg(rng.prob() * 4)){
     case 1: return 'A';
     case 2: return 'C';
@@ -913,17 +1055,57 @@ static inline char rand_base(GlibcRand& rng){
     }
 }
 
+// One draw per base that is not an N (an N gets quality 1 and no draw), and
+// for an error further draws until the base changes; then the phred+33
+// quality string.
 static inline void add_errors(Read& rd, GlibcRand& rng){
-    string& s = rd.seq;
-    for(size_t i=0; i<s.size(); i++){
-        if(s[i] == 'N'){ rd.q[i] = 1; continue; }
-        if(rng.rand() < ERR_THR[rd.q[i]]){
+    GlibcRand::Cursor c(rng);
+    const size_t n = rd.seq.size();
+    char* s = &rd.seq[0];
+    int* q = rd.q.data();
+    char* qs = &rd.qual[0];
+    for(size_t i=0; i<n; i++){
+        if(s[i] == 'N'){ q[i] = 1; qs[i] = (char)(1 + 33); continue; }
+        if(c.rand() < ERR_THR[q[i]]){
             char achar = s[i];
-            while(s[i] == achar) achar = rand_base(rng);
+            while(s[i] == achar) achar = rand_base(c);
             s[i] = achar;
         }
+        qs[i] = (char)(q[i] + 33);
     }
-    for(size_t i=0; i<s.size(); i++) rd.qual[i] = (char)(rd.q[i] + 33);
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// FASTQ records
+/////////////////////////////////////////////////////////////////////////////
+
+// v > 0 in decimal, as printf("%ld") writes it; returns the length
+static inline size_t format_count(long v, char* out){
+    char tmp[24];
+    size_t k = 0;
+    unsigned long u = (unsigned long)v;
+    do{ tmp[k++] = (char)('0' + u % 10); u /= 10; }while(u);
+    for(size_t i=0; i<k; i++) out[i] = tmp[k-1-i];
+    return k;
+}
+
+// "@<id>-<tag><num><mate>" (mate "/1\n", "/2\n" or "\n"), then the bases,
+// "+" and the qualities, written straight into the output buffer
+static inline void put_record(OutSink& sink, const string& id, const string& tag,
+                              const char* num, size_t nl, const char* mate, size_t ml, const Read& rd){
+    const size_t ns = rd.seq.size(), nq = rd.qual.size();
+    char* p = sink.room(1 + id.size() + 1 + tag.size() + nl + ml + ns + 3 + nq + 1);
+    *p++ = '@';
+    memcpy(p, id.data(), id.size());     p += id.size();
+    *p++ = '-';
+    memcpy(p, tag.data(), tag.size());   p += tag.size();
+    memcpy(p, num, nl);                  p += nl;
+    memcpy(p, mate, ml);                 p += ml;
+    memcpy(p, rd.seq.data(), ns);        p += ns;
+    *p++ = '\n'; *p++ = '+'; *p++ = '\n';
+    memcpy(p, rd.qual.data(), nq);       p += nq;
+    *p++ = '\n';
+    sink.commit(p);
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -943,22 +1125,64 @@ struct StrictComplement {
 };
 static const StrictComplement SC;
 
-static void revcomp_strict(const string& in, string& out){
-    const size_t n = in.size();
-    out.resize(n);
+static void invalid_base(const string& in){
     const unsigned char* s = (const unsigned char*)in.data();
-    char* o = n ? &out[0] : NULL;
-    char bad = 0;
-    for(size_t i=0; i<n; i++){
-        char c = SC.t[s[i]];
-        o[n-1-i] = c;
-        if(c == 0) bad = 1;
-    }
-    if(bad){
-        for(size_t i=0; i<n; i++)
-            if(SC.t[s[i]] == 0) fatal(string("invalid base '")+(char)s[i]+"' (adptSim accepts A, C, G, T and N only)");
-    }
+    for(size_t i=0; i<in.size(); i++)
+        if(SC.t[s[i]] == 0) fatal(string("invalid base '")+(char)s[i]+"' (adptSim accepts A, C, G, T and N only)");
 }
+
+// out += the reverse complement of in; an invalid base is an error
+static void revcomp_strict_append(const string& in, string& out){
+    const size_t n = in.size();
+    const size_t o0 = out.size();
+    out.resize(o0 + n);
+    const unsigned char* s = (const unsigned char*)in.data();
+    char* o = &out[0] + o0;
+    unsigned char bad = 0;
+    for(size_t i=0; i<n; i++){
+        char c = SC.t[s[n-1-i]];
+        o[i] = c;
+        bad |= (c == 0);
+    }
+    if(bad) invalid_base(in);
+}
+
+// Upper-case a fragment (a-z only) and check that every base is one that
+// revcomp_strict() takes, with its error for the first one that is not.
+struct UpcaseTable {
+    unsigned char up[256];
+    unsigned char ok[256];
+    UpcaseTable(){
+        for(int i=0; i<256; i++){
+            up[i] = (unsigned char)((i >= 'a' && i <= 'z') ? i - 'a' + 'A' : i);
+        }
+        for(int i=0; i<256; i++) ok[i] = (SC.t[up[i]] != 0);
+    }
+};
+static const UpcaseTable UT;
+
+static void upcase_check(string& seq){
+    const size_t n = seq.size();
+    if(n == 0) return;
+    unsigned char* s = (unsigned char*)&seq[0];
+    unsigned char good = 1;
+    for(size_t i=0; i<n; i++){
+        unsigned char c = s[i];
+        good &= UT.ok[c];
+        s[i] = UT.up[c];
+    }
+    if(!good) invalid_base(seq);
+}
+
+// the white space of isspace() in the C locale, which ends the read name
+struct WhiteSpace {
+    unsigned char t[256];
+    WhiteSpace(){
+        memset(t, 0, sizeof(t));
+        t[(int)' '] = t[(int)'\t'] = t[(int)'\n'] = t[(int)'\v'] = t[(int)'\f'] = t[(int)'\r'] = 1;
+    }
+};
+static const WhiteSpace WS;
 
 /////////////////////////////////////////////////////////////////////////////
 
@@ -1249,7 +1473,7 @@ static int seqsim_main(int argc, char* argv[]){
 
     // ---- simulation ----
     FastaReader reader(input);
-    string header, seq, id, amp, seqf, seqr, tmp, rec;
+    string header, seq, id, amp, seqr;
     Read r1, r2;
     r1.init(read_len);
     r2.init(read_len);
@@ -1258,35 +1482,50 @@ static int seqsim_main(int argc, char* argv[]){
 
     while(reader.next(header, seq)){
         nrec++;
-        // the first word of the defline, at most 250 characters
-        size_t b = header.find_first_not_of(" \t\n\v\f\r");
-        if(b == string::npos) id.clear();
-        else {
-            size_t e = header.find_first_of(" \t\n\v\f\r", b);
-            id = header.substr(b, e == string::npos ? string::npos : e - b);
+        // the first word of the defline (up to the first of " \t\n\v\f\r"),
+        // at most 250 characters
+        {
+            const char* h = header.data();
+            const size_t hn = header.size();
+            size_t b = 0;
+            while(b < hn && WS.t[(unsigned char)h[b]]) b++;
+            size_t e = b;
+            while(e < hn && !WS.t[(unsigned char)h[e]]) e++;
+            id.assign(h + b, min(e - b, (size_t)250));
         }
-        if(id.size() > 250) id.resize(250);
 
         if(amplicon){
             amp.swap(seq);
         }else{
             // adptSim: adapter after each end, cut to the read length,
             // random bases if still too short
-            for(size_t k=0; k<seq.size(); k++) if(seq[k] >= 'a' && seq[k] <= 'z') seq[k] = (char)(seq[k] - 'a' + 'A');
-            revcomp_strict(seq, seqr);
-            seqf = seq;
-            if((int)seqf.size() < read_len){ seqf += adapterF; seqf.resize(min(seqf.size(), (size_t)read_len)); }
-            else seqf.resize(read_len);
-            while((int)seqf.size() < read_len) seqf.push_back(pad[padrng.rand() % 4]);
-            if((int)seqr.size() < read_len){ seqr += adapterR; seqr.resize(min(seqr.size(), (size_t)read_len)); }
-            else seqr.resize(read_len);
-            while((int)seqr.size() < read_len) seqr.push_back(pad[padrng.rand() % 4]);
+            const size_t n = seq.size();
+            const size_t rl = (size_t)read_len;
+            const size_t m = min(n, rl);
+            // upper-case the fragment and check it, as adptSim's
+            // reverseComplement() does on the whole fragment
+            upcase_check(seq);
+            // the forward read: the fragment, then adapterF, then padding
+            amp.assign(seq, 0, m);
+            if(n < rl) amp.append(adapterF, 0, rl - n);
+            while(amp.size() < rl) amp.push_back(pad[padrng.rand() % 4]);
             if(paired){
-                revcomp_strict(seqr, tmp);
-                amp.assign(seqf);
-                amp.append(tmp);
+                // the reverse read: the first read_len bases of the reverse
+                // complement, then adapterR, then padding; the amplicon
+                // ends with its reverse complement
+                seqr.resize(m);
+                {
+                    const unsigned char* sq = (const unsigned char*)seq.data();
+                    char* o = m ? &seqr[0] : NULL;
+                    for(size_t k=0; k<m; k++) o[k] = SC.t[sq[n-1-k]];
+                }
+                if(n < rl) seqr.append(adapterR, 0, rl - n);
+                while(seqr.size() < rl) seqr.push_back(pad[padrng.rand() % 4]);
+                revcomp_strict_append(seqr, amp);
             }else{
-                amp.swap(seqf);
+                // the reverse read is not used, but its padding is drawn
+                size_t have = (n < rl) ? min(n + adapterR.size(), rl) : rl;
+                for(size_t k=have; k<rl; k++) padrng.rand();
             }
         }
 
@@ -1345,16 +1584,10 @@ static int seqsim_main(int argc, char* argv[]){
                 add_errors(r1, rng);
                 add_errors(r2, rng);
 
-                char num[32];
-                int nl = snprintf(num, sizeof(num), "%ld", t);
-                rec.clear();
-                rec += '@'; rec += id; rec += '-'; rec += idtag; rec.append(num, nl); rec += "/1\n";
-                rec += r1.seq; rec += "\n+\n"; rec += r1.qual; rec += '\n';
-                sink1.write(rec.data(), rec.size());
-                rec.clear();
-                rec += '@'; rec += id; rec += '-'; rec += idtag; rec.append(num, nl); rec += "/2\n";
-                rec += r2.seq; rec += "\n+\n"; rec += r2.qual; rec += '\n';
-                sink2.write(rec.data(), rec.size());
+                char num[24];
+                size_t nl = format_count(t, num);
+                put_record(sink1, id, idtag, num, nl, "/1\n", 3, r1);
+                put_record(sink2, id, idtag, num, nl, "/2\n", 3, r2);
                 nreads++;
             }
         }else{
@@ -1374,12 +1607,9 @@ static int seqsim_main(int argc, char* argv[]){
                 draw_quals(r1, prof1, read_len, rng);
                 add_errors(r1, rng);
 
-                char num[32];
-                int nl = snprintf(num, sizeof(num), "%ld", t);
-                rec.clear();
-                rec += '@'; rec += id; rec += '-'; rec += idtag; rec.append(num, nl); rec += '\n';
-                rec += r1.seq; rec += "\n+\n"; rec += r1.qual; rec += '\n';
-                sink1.write(rec.data(), rec.size());
+                char num[24];
+                size_t nl = format_count(t, num);
+                put_record(sink1, id, idtag, num, nl, "\n", 1, r1);
                 nreads++;
             }
         }
