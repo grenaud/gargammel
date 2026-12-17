@@ -4,6 +4,12 @@ gargammel release notes
 Unreleased
 -------------------------------------------------------------------------------------
 
+### Profiles of current instruments: `-ss NOV6`, `NOVX`, `AVTI`
+* seqSim and gargammel.pl accept three new systems, whose quality profiles were measured with seqProf on public runs of the Genome in a Bottle sample HG002, over the 55.9 Mb of chr20 where the GIAB v5.0q benchmark calls HG002 homozygous for the reference: `NOV6` (NovaSeq 6000, up to 151 bp), `NOVX` (NovaSeq X, 150 bp) and `AVTI` (Element AVITI, 150 bp). The data and the measurements are in `src/seqsim_profiles/README.md`, the commands in `src/seqsim_profiles/giab/make_giab_profiles.sh`.
+* Each comes with the insertion and deletion rates measured in the same data, used by default unless `-ir`/`-dr`/`-ir2`/`-dr2` or `--noindel` are given: 10 to 25 times lower than art_illumina's fixed defaults on the NovaSeqs, 35 to 130 times lower on the AVITI. The eleven ART systems keep art_illumina's defaults, so their reads are unchanged.
+* art_illumina has no built-in profile for them: with `--sim art`, gargammel.pl gives it the profile files and the rates, and the reads are byte-for-byte those of `--sim seqsim`.
+* The README describes a check of these profiles on the coding sequence of human proteins conserved across ten primates (without a truth set, seqProf's variation mask gives the profile GIAB's truth gives).
+
 ### Faster, with the same output
 fragSim, deamSim, adptSim, seqSim and gargammel.pl are faster, and for the same arguments and seed every file they write is byte-for-byte what 1.3.0 writes (the gzip and BAM files included), as are the exit codes and the messages, progress lines aside. The random draws are the same, in the same order; only how the work around them is done changed. Measured on hg38 chr21, 1M fragments, one core, median of 5 runs (baseline 1.3.0 -> now):
 
