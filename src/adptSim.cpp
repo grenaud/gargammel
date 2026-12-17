@@ -1,6 +1,12 @@
 #include <iostream>
 #include <fstream>
 #include <gzstream.h>
+#include <cstring>
+#include <deque>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <system_error>
 
 
 #include <api/SamHeader.h>
@@ -138,9 +144,19 @@ private:
 //writer collects the text and passes it to gzwrite() in pieces of at most
 //GZPIECE bytes.  sync() hands everything to gzwrite(), which leaves zlib in
 //the state the ogzstream left it in after an endl.
+//
+//deflate is almost all of the run time when the output is gzipped, so with
+//setThreaded(true) the gzwrite() calls are made by a thread of the sink's
+//own, to which the main thread hands full buffers: -fr and -rr are then
+//compressed side by side, and the ART output while the next records are
+//made.  Only that thread touches the gzFile until close() has joined it, and
+//it makes the same gzwrite() calls, in the same order, so the file is the
+//same.  If the thread cannot be started (a libc without threads linked in),
+//the sink writes from the calling thread as it does without setThreaded.
 class GzSink{
 public:
-    GzSink():file(NULL),discard(false){ buf.reserve(BUFSIZE+4096); }
+    GzSink():file(NULL),discard(false),threaded(false),started(false),
+	     stopWorker(false),busy(false){ buf.reserve(BUFSIZE+4096); }
     //an ogzstream closes its file when it is destroyed, which matters when
     //main() returns on an error after it was opened (not on exit())
     ~GzSink(){ close(); }
@@ -150,36 +166,124 @@ public:
 	discard=(name=="/dev/null");
 	return file!=NULL;
     }
+    void setThreaded(bool t){ threaded=t; }
     inline void put(const string & s){ buf.append(s); }
     inline void put(const char * s,size_t n){ buf.append(s,n); }
     inline void put(char c){ buf.push_back(c); }
-    inline void endRecord(){ if(buf.size()>=BUFSIZE) writeOut(); }
-    void sync(){ writeOut(); }
+    inline void endRecord(){ if(buf.size()>=BUFSIZE) handOff(); }
+    //everything put so far has gone through gzwrite() when this returns
+    void sync(){
+	handOff();
+	if(started){
+	    unique_lock<mutex> lk(mtx);
+	    cvIdle.wait(lk,[this]{ return queue.empty() && !busy; });
+	}
+    }
     void close(){
 	if(file==NULL) return;
-	writeOut();
+	sync();
+	if(started){
+	    {
+		lock_guard<mutex> lk(mtx);
+		stopWorker=true;
+		cvWork.notify_one();
+	    }
+	    worker.join();
+	    started=false;
+	}
 	gzclose(file);
 	file=NULL;
     }
 private:
-    static const size_t BUFSIZE=1<<18;
-    static const size_t GZPIECE=4096;
-    void writeOut(){
-	if(file!=NULL && !discard){
-	    const char * p=buf.data();
-	    size_t left=buf.size();
-	    while(left>0){
-		unsigned int w=(unsigned int)(left<GZPIECE?left:GZPIECE);
-		gzwrite(file,p,w);
-		p+=w;
-		left-=w;
+    static const size_t BUFSIZE =1<<18;
+    static const size_t GZPIECE =4096;
+    static const size_t MAXQUEUE=4;
+
+    static void writePieces(gzFile f,const string & b){
+	const char * p=b.data();
+	size_t left=b.size();
+	while(left>0){
+	    unsigned int w=(unsigned int)(left<GZPIECE?left:GZPIECE);
+	    gzwrite(f,p,w);
+	    p+=w;
+	    left-=w;
+	}
+    }
+
+    //passes buf on: to gzwrite() here, or to the queue of the thread
+    void handOff(){
+	if(buf.empty()) return;
+	if(file==NULL || discard){
+	    buf.clear();
+	    return;
+	}
+	if(threaded && !started){
+	    try{
+		worker=thread(&GzSink::work,this);
+		started=true;
+	    }catch(const std::system_error &){
+		threaded=false;
 	    }
 	}
+	if(!started){
+	    writePieces(file,buf);
+	    buf.clear();
+	    return;
+	}
+	string next;
+	{
+	    unique_lock<mutex> lk(mtx);
+	    cvSpace.wait(lk,[this]{ return queue.size() < MAXQUEUE; });
+	    queue.push_back(std::move(buf));
+	    if(!spare.empty()){
+		next=std::move(spare.back());
+		spare.pop_back();
+	    }
+	    cvWork.notify_one();
+	}
+	buf=std::move(next);
 	buf.clear();
+	buf.reserve(BUFSIZE+4096);
     }
+
+    void work(){
+	unique_lock<mutex> lk(mtx);
+	while(true){
+	    cvWork.wait(lk,[this]{ return stopWorker || !queue.empty(); });
+	    if(queue.empty())
+		return;//stopWorker, and everything is written
+	    string b=std::move(queue.front());
+	    queue.pop_front();
+	    busy=true;
+	    cvSpace.notify_one();
+	    lk.unlock();
+	    writePieces(file,b);
+	    b.clear();
+	    lk.lock();
+	    spare.push_back(std::move(b));
+	    busy=false;
+	    if(queue.empty())
+		cvIdle.notify_all();
+	}
+    }
+
     gzFile file;
     bool   discard;
+    bool   threaded;
+    bool   started;
     string buf;
+
+    //shared with the thread, under mtx (the condition variables are also
+    //notified under it)
+    thread             worker;
+    mutex              mtx;
+    condition_variable cvWork;  //queue not empty, or stopWorker
+    condition_variable cvSpace; //room in the queue
+    condition_variable cvIdle;  //queue empty and nothing being written
+    deque<string>      queue;
+    vector<string>     spare;
+    bool               stopWorker;
+    bool               busy;
 };
 
 //Reads the fasta records the way FastQParser(file,true) does, through the
@@ -568,10 +672,14 @@ int main (int argc, char *argv[]) {
 		stF.st_dev==stR.st_dev && stF.st_ino==stR.st_ino)){
 		sameFastaOutputs = true;
 	    }
+	    //each gzip file compressed by a thread of its own (at most two)
+	    outFastaFgz.setThreaded(!sameFastaOutputs);
+	    outFastaRgz.setThreaded(!sameFastaOutputs);
 	}else{
 	    if( outArtb){
 		if(outArtGz){
 		    if(!outARTgz.open(outArt)){ cerr<<"Cannot write to file "<<outArt<<endl; return 1; }
+		    outARTgz.setThreaded(true);
 		}else{
 		    outARTfp.open(outArt.c_str(), ios::out);
 		    if(!outARTfp.good()){ cerr<<"Cannot write to file "<<outArt<<endl; return 1; }
