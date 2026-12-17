@@ -9,6 +9,10 @@
 #include <fstream>
 #include <gzstream.h>
 #include <random>
+#include <cstdio>
+#include <cstring>
+#include <stdint.h>
+#include <zlib.h>
 
 
 #include <api/SamHeader.h>
@@ -39,9 +43,269 @@ typedef struct {
 } substitutionRatesInt;
 
 
-typedef struct { 
+typedef struct {
     unsigned int s[4];
 } baseCountInt;
+
+
+//////////////////////////////////////////////////////////////////////////
+// Speed helpers. Each one gives exactly the results of the code it      //
+// replaces, so the output for a given seed does not change.             //
+//////////////////////////////////////////////////////////////////////////
+
+// The generator behind glibc's rand(): the TYPE_3 additive feedback
+// generator of random_r.c (x[i] = x[i-3] + x[i-31], the lowest bit dropped),
+// seeded as srandom_r() does. Calling it inline avoids the lock and the two
+// function calls of every rand(). It is only used once it has been checked
+// to give the same numbers as the rand() of the C library the program runs
+// with (see the seeding in main()), otherwise rand() is called as before.
+struct GlibcRandClone{
+    int32_t st[31];
+    int     f;
+    int     r;
+
+    void seed(unsigned int sd){
+	if(sd == 0)
+	    sd = 1;
+	st[0] = int32_t(sd);
+	int32_t word = int32_t(sd);
+	for(int i=1;i<31;i++){
+	    long int hi = word / 127773;
+	    long int lo = word % 127773;
+	    word = 16807 * lo - 2836 * hi;
+	    if(word < 0)
+		word += 2147483647;
+	    st[i] = word;
+	}
+	f = 3;
+	r = 0;
+	for(int k=0;k<310;k++)
+	    next();
+    }
+
+    inline int32_t next(){
+	uint32_t val = uint32_t(st[f]) + uint32_t(st[r]);
+	st[f] = int32_t(val);
+	if(++f >= 31){
+	    f = 0;
+	    ++r;
+	}else{
+	    if(++r >= 31)
+		r = 0;
+	}
+	return int32_t(val >> 1);
+    }
+};
+
+static GlibcRandClone randClone;
+static bool           useRandClone = false;
+static bool           callSrandRP  = true; // the argument given to randomProb(): !seedSpecified
+
+static double __attribute__((noinline)) drawProbLibc(){
+    return randomProb(callSrandRP);
+}
+
+// same value as randomProb(!seedSpecified) from libgab
+static inline __attribute__((always_inline)) double drawProb(){
+    if(__builtin_expect(useRandClone,1))
+	return double(randClone.next())/double(RAND_MAX);
+    return drawProbLibc();
+}
+
+// toupper() in the "C" locale, which this program never leaves: only a-z change
+static inline char asciiUpper(const char c){
+    return (c >= 'a' && c <= 'z') ? char(c - ('a'-'A')) : c;
+}
+
+// transform(s.begin(),s.end(),s.begin(),::toupper) in the "C" locale
+static void upperCaseASCII(string & s){
+    char * p = s.empty() ? NULL : &s[0];
+    const size_t n = s.size();
+    for(size_t k=0;k<n;k++)
+	p[k] = asciiUpper(p[k]);
+}
+
+// baseResolved2int(c) when isResolvedDNA(c), -1 otherwise
+static inline int resolvedBaseIndex(const char c){
+    switch(c){
+    case 'A': case 'a': return 0;
+    case 'C': case 'c': return 1;
+    case 'G': case 'g': return 2;
+    case 'T': case 't': return 3;
+    default:            return -1;
+    }
+}
+
+// The cumulative probabilities sumProb[0..4] that the matrix models (-matfile,
+// -profile, -matfilenonmeth/-matfilemeth) compute for base b at every position
+// of every read, from one row of a substitution matrix. Same operations in
+// the same order as the loop in main() used to do, hence the same doubles.
+static inline void cumulativeSubstitution(const substitutionRates & row,const int b,double sumProb[5]){
+    double _sumProb[5];
+    sumProb[0]  = 0.0;
+    _sumProb[0] = 0.0;
+    double sum=0.0;
+    for(int a=0;a<4;a++){
+	if(a==b)
+	    continue;
+	int idx;
+	if(a<b)
+	    idx = b*3+a;
+	else
+	    idx = b*3+(a-1);
+	sum           += row.s[idx];
+	_sumProb[a+1]  = row.s[idx];
+    }
+    _sumProb[b+1] = 1.0 - sum;
+
+    double s=0;
+    for(int a=0;a<5;a++){
+	s += _sumProb[a];
+	sumProb[a]  = s;
+    }
+}
+
+typedef struct {
+    double c[4][5]; // [base][0..4]
+} cumulativeRow;
+
+// computed once per row and base instead of once per base of every read
+static void buildCumulative(const vector<substitutionRates> & rows,vector<cumulativeRow> & out){
+    out.resize(rows.size());
+    for(unsigned int r=0;r<rows.size();r++)
+	for(int b=0;b<4;b++)
+	    cumulativeSubstitution(rows[r],b,out[r].c[b]);
+}
+
+// Only reached with row == -1, i.e. an empty matrix (a file with just its
+// header) and without -last. The old code then read row -1 of the empty
+// vector, with at() (an uncaught std::out_of_range) in the methylation model
+// and with [] (a crash) otherwise; do the same here.
+static void __attribute__((noinline)) cumulativeSubstitutionNoRow(const vector<substitutionRates> & rows,const int row,const int b,const bool useAt,double sumProb[5]){
+    if(useAt)
+	cumulativeSubstitution(rows.at(row),b,sumProb);
+    else
+	cumulativeSubstitution(rows[row],b,sumProb);
+}
+
+// append the decimal form of every element of v, comma-separated, i.e. what
+// vectorToString(v) from libgab returns
+static void appendIntList(string & out,const vector<int> & v){
+    char tmp[16];
+    for(unsigned int k=0;k<v.size();k++){
+	if(k != 0)
+	    out.push_back(',');
+	int x = v[k];
+	unsigned int u;
+	if(x < 0){
+	    out.push_back('-');
+	    u = 0u - (unsigned int)(x);
+	}else{
+	    u = (unsigned int)(x);
+	}
+	int n=0;
+	do{
+	    tmp[n++] = char('0' + (u % 10));
+	    u /= 10;
+	}while(u != 0);
+	while(n>0)
+	    out.push_back(tmp[--n]);
+    }
+}
+
+// Reads a FASTA file, gzipped or not, record by record, the way libgab's
+// FastQParser does in FASTA mode: the first line of a record is its
+// defline, every following line up to the next one starting with '>' is
+// appended to the sequence. It asks gzread() for the same 299-byte blocks
+// as the igzstream inside FastQParser and stops at the first call that
+// returns 0 or less, so it sees the same bytes even for a damaged gzip file,
+// but it parses them with memchr() and reuses its strings instead of going
+// through getline()/peek() and allocating three objects per record.
+class FastaChunkReader{
+private:
+    enum { chunkSize  = 47+256-4,  // what gzstreambuf::underflow() requests
+	   bufferSize = 64*1024 };
+    gzFile       fh;
+    vector<char> buf;
+    size_t       pos;
+    size_t       end;
+    bool         atEOF;
+
+    bool fill(){
+	pos = 0;
+	end = 0;
+	while(!atEOF && (end + chunkSize) <= buf.size()){
+	    int n = gzread(fh, &buf[end], chunkSize);
+	    if(n <= 0){
+		atEOF = true;
+		break;
+	    }
+	    end += size_t(n);
+	}
+	return end > 0;
+    }
+
+    // std::getline(), appending to out: false if nothing at all was extracted
+    bool appendLine(string & out){
+	bool extracted = false;
+	while(true){
+	    if(pos == end){
+		if(atEOF || !fill())
+		    return extracted;
+	    }
+	    const char * s  = &buf[pos];
+	    const char * nl = static_cast<const char *>(memchr(s, '\n', end-pos));
+	    if(nl != NULL){
+		out.append(s, nl-s);
+		pos += size_t(nl-s)+1;
+		return true;
+	    }
+	    out.append(s, end-pos);
+	    pos       = end;
+	    extracted = true;
+	}
+    }
+
+    int peek(){
+	if(pos == end){
+	    if(atEOF || !fill())
+		return EOF;
+	}
+	return int((unsigned char)(buf[pos]));
+    }
+
+public:
+    FastaChunkReader() : fh(NULL), pos(0), end(0), atEOF(false){ }
+    ~FastaChunkReader(){
+	if(fh != NULL)
+	    gzclose(fh);
+    }
+
+    bool open(const string & file){
+	fh = gzopen(file.c_str(), "rb");
+	if(fh == NULL)
+	    return false;
+	buf.resize(bufferSize);
+	return true;
+    }
+
+    // 1: a record was read, 0: no more records, -1: the defline does not
+    // start with '>' (it is left in id, for the error message)
+    int next(string & id,string & seq){
+	id.clear();
+	if(!appendLine(id))
+	    return 0;
+	if(id.length() > 0 && id[0] != '>')
+	    return -1;
+	seq.clear();
+	while(true){
+	    int c = peek();
+	    if(c == EOF || c == '>')
+		return 1;
+	    appendLine(seq);
+	}
+    }
+};
 
 
 
@@ -448,8 +712,26 @@ int main (int argc, char *argv[]) {
 	srand(   seed );
 	srand48( seed );
 	generator.seed(seed);
+
+	//Use the inline copy of rand() only if it gives the same numbers as
+	//this C library, then reseed rand() so that it is where it was.
+	GlibcRandClone probe;
+	probe.seed(seed);
+	bool sameAsRand = true;
+	for(int k=0;k<1000;k++){
+	    if( rand() != probe.next() ){
+		sameAsRand = false;
+		break;
+	    }
+	}
+	srand(   seed );
+	if(sameAsRand){
+	    randClone.seed(seed);
+	    useRandClone = true;
+	}
     }else{
     }
+    callSrandRP = !seedSpecified;
     
 
     // if(matrixFileSpecified && matrixSpecified){
@@ -1255,16 +1537,33 @@ int main (int argc, char *argv[]) {
 	//no file to read
     }
 
+    //The default matrices (-mat) and -mapdamage without -matfile or -profile
+    //read sub5p[i] and sub3p[...] without checking that the read is not longer
+    //than the matrix. Past its end the rates are whatever lies in the heap,
+    //so the output of these modes depends on every allocation the program
+    //made (it even changes with the length of the path of the binary, or
+    //whether stdout is a pipe). Their loop (legacyLoop) is therefore kept as
+    //it was, I/O and allocations included; it only gets the changes that do
+    //not touch the heap. Every other model uses the faster loop below.
+    const bool legacyLoop = (!useBriggs                    &&
+			     !useBriggsss                  &&
+			     !profFileSpecified            &&
+			     !matrixFileSpecified          &&
+			     !matrixFileSpecifiedNoMeth    &&
+			     !matrixFileSpecifiedWithMeth  );
+
     //Fastq
     FastQParser * fp=NULL;
-    FastQObj * fo;
+    FastQObj * fo=NULL;
     ogzstream outFastagzfp;
 
     //BAM
     BamReader reader;
     BamWriter writer;
 
-    
+    //fasta input of the fast loop, allocates nothing before open()
+    FastaChunkReader fastaIn;
+
     if(outBAMb){
 
 
@@ -1293,18 +1592,26 @@ int main (int argc, char *argv[]) {
 	    return 1;   
 	}
     }else{
-	fp = new FastQParser(inputFile,true);
+	if(legacyLoop){
+	    fp = new FastQParser(inputFile,true);
+	}else{
+	    if(!fastaIn.open(inputFile)){ //same message and exit code as FastQParser
+		cerr<<"Unable to open the file "<<inputFile<<endl;
+		exit(1);
+	    }
+	}
 	if(outFastagzb){
 
 	    outFastagzfp.open(outFastagz.c_str(), ios::out);
 	    if(!outFastagzfp.good()){       cerr<<"Cannot write to file "<<outFastagz<<endl; return 1; }
-	    	   
+
 	}
     }
 
     unsigned int   f       = 0;
 
-    
+    if(legacyLoop){
+
     while(true){
 	string def;
 	string seq;
@@ -1324,15 +1631,13 @@ int main (int argc, char *argv[]) {
 	    seq = *(fo->getSeq());
 	}
 
-	if(!(matrixFileSpecifiedWithMeth || matrixFileSpecifiedNoMeth)){	
-	    transform(seq.begin(), seq.end(),seq.begin(), ::toupper);
+	if(!(matrixFileSpecifiedWithMeth || matrixFileSpecifiedNoMeth)){
+	    upperCaseASCII(seq);
 	}
 
 	bool deaminated=false;
 	vector<int> deamPos;
-	vector<int> deamPos3p;
 
-	//cout<<dBrgs<<endl;
 	if(f%100000 == 0 && f!=0){
 	    cerr<<"Produced "<<thousandSeparator(f)<<endl;
 	}
@@ -1342,740 +1647,87 @@ int main (int argc, char *argv[]) {
 	//  ADDING DEAMINATION //
 	/////////////////////////
 
-	if(useBriggsss){
 #ifdef DEBUG
-		cerr<<"Briggs single-strand"<<endl;
+	cerr<<"matrix file, singleDeam="<<singleDeam<<" doubleDeam="<<doubleDeam<<endl;
 #endif
 
-	    int overhang5p=overhanggeo5p(generator);
-	    int overhang3p=overhanggeo3p(generator);
+	//MATRIX FILE
+	if(singleDeam){ //Single strand will have C->T damage on both ends
 
-	    if( (overhang5p+overhang3p)>=int(seq.size())){//all single strand
-
-		//just apply sBrgs over the entire fragment
-		for(int i=0;i<int(seq.size());i++){
-
-		    //both in 5p and 3p overhang, pick closest
-		    if( ((i+1)<=overhang5p) && ((int(seq.size())-i)<=overhang3p) ){
-			if(i<int(double(seq.size())*0.5)){
-			    if(seq[i] == 'C'){
-				if( randomProb(!seedSpecified) < sBrgs5p ){
-				    deamPos.push_back(i+1);
-				    seq[i] = 'T';
-				    deaminated=true;
-				}
-			    }
-			}else{
-			    if(seq[i] == 'C'){
-				if( randomProb(!seedSpecified) < sBrgs3p ){
-				    deamPos.push_back(i+1);
-				    seq[i] = 'T';
-				    deaminated=true;
-				}
-			    }
-			}
-			
-		    }else{//just in one of them
-			//just in 3p overhand
-			if( !((i+1)<=overhang5p) &&  ((int(seq.size())-i)<=overhang3p) ){
-			    if(seq[i] == 'C'){
-				if( randomProb(!seedSpecified) < sBrgs3p ){
-				    deamPos.push_back(i+1);
-				    seq[i] = 'T';
-				    deaminated=true;
-				}
-			    }
-
-			}else{
-
-			    //just 5' overhang
-			    if(  ((i+1)<=overhang5p) && !((int(seq.size())-i)<=overhang3p) ){
-
-				if(seq[i] == 'C'){
-				    if( randomProb(!seedSpecified) < sBrgs5p ){
-					deamPos.push_back(i+1);
-					seq[i] = 'T';
-					deaminated=true;
-				    }
-				}
-
-			    }else{
-				
-				cerr<<"Internal error in full overhang, contact developers "<<al.Name<<endl; 
-				return 1; 
-
-			    }
-			}		       
-		    }//closes just in one of them
-		}//end for each base
-		
-
-	    }else{
-	
-		for(int i=0;i<int(seq.size());i++){
-
-
-
-			
-
-		    //in 5p overhang
-		    if((i+1)<=overhang5p){
-#ifdef DEBUG
-			cerr<<"5p"<<endl;
-#endif
-			if(seq[i] == 'C'){
-			    if( randomProb(!seedSpecified) < sBrgs5p ){
-				deamPos.push_back(i+1);
-				seq[i] = 'T';
-				deaminated=true;
-			    }
-			}
-		    }else{
-
-			//in 3p overhang
-			if((int(seq.size())-i)<=overhang3p){
-#ifdef DEBUG
-			    cerr<<"3p"<<endl;
-#endif
-			    if(seq[i] == 'C'){
-				if( randomProb(!seedSpecified) < sBrgs3p ){
-				    deamPos.push_back(i+1);
-				    seq[i] = 'T';
-				    deaminated=true;
-				}
-			    }
-			}else{ //in double strand
-#ifdef DEBUG
-			    cerr<<"dd"<<endl;
-#endif
-			    if(seq[i] == 'C'){
-				if( randomProb(!seedSpecified) < dBrgs ){
-				    deamPos.push_back(i+1);
-				    seq[i] = 'T';
-				    deaminated=true;
-				}
-			    }
-			}
-		    }
-
-
-		
-
-		}//end loop each base
-
-		if(verbose){
-		    cerr<<"Read seq:"<<def<<" l="<<seq.size()<<" overhangs:"<<overhang5p<<"--"<<overhang3p;
-		    		    
-		    if(deaminated)
-			cerr<<" added deamination "<<vectorToString(deamPos)<<endl;
-		    else
-			cerr<<" no deamination "<<endl;
-		}
-	
-	    }//overhangs do not meet
-
-	    
-
-	}else{//not briggs single strand
-
-#ifdef DEBUG
-		cerr<<"Briggs double-strand"<<endl;
-#endif
-
-	    if(useBriggs){
-		int overhang5p;
-		int overhang3p;
-
-		if(briggsLegacy){
-		    overhang5p=overhang(generator);
-		    overhang3p=overhang(generator);
-		}else{
-		    //Briggs et al. 2007 assume overhangs are equally likely to extend the
-		    //5' or the 3' strand, and the blunt-end repair step of the library
-		    //preparation removes every 3' overhang while preserving 5' ones. Each
-		    //end therefore carries an observable single-stranded region only half
-		    //of the time, the other half being a point mass at zero. The two
-		    //overhangs must also leave at least 2 bases of double-stranded DNA.
-		    if(int(seq.size())<2){
-			overhang5p=0;
-			overhang3p=0;
-		    }else{
-			do{
-			    overhang5p = (randomProb(!seedSpecified)<0.5) ? overhang(generator) : 0;
-			    overhang3p = (randomProb(!seedSpecified)<0.5) ? overhang(generator) : 0;
-			}while( (overhang5p+overhang3p) > (int(seq.size())-2) );
+	    //5p
+	    for(int i=0;
+		i<int(seq.size());
+		i++){
+		if(seq[i] == 'C'){
+		    if( drawProb() < sub5p[i].s[5] ){
+			deamPos.push_back(i+1);
+			seq[i] = 'T';
+			deaminated=true;
 		    }
 		}
+	    }
 
-		bool placedNick = false;
-		int indexNick   = -1;
-		if( (overhang5p+overhang3p)>=int(seq.size())){//all single strand
-
-		    //just apply sBrgs over the entire fragment
-		    for(int i=0;i<int(seq.size());i++){
-			if(seq[i] == 'C'){
-			    if( randomProb(!seedSpecified) < sBrgs ){
-				deamPos.push_back(i+1);
-				seq[i] = 'T';
-				deaminated=true;
-			    }
-			}
+	    //3p
+	    for(int i=0;
+		i<int(seq.size());
+		i++){
+		if(seq[i] == 'C'){
+		    if( drawProb() < sub3p[ int(seq.size())-i-1 ].s[5] ){
+			deamPos.push_back( -(int(seq.size())-i));
+			seq[i] = 'T';
+			deaminated=true;
 		    }
-
-		}else{
-
-		    if(!briggsLegacy){
-			//Briggs et al. 2007: nicks falling in a single-stranded overhang are
-			//not observable, they merely shorten the overhang, so only the
-			//double-stranded region can carry one. Fragments whose first nick is
-			//followed by a second one on the opposite strand are lost during the
-			//nick repair, which "causes the distribution of first nicks in the
-			//sequenced fragments to be uniform rather than geometric".
-			int lastDS = int(seq.size())-overhang3p-1; //last double-stranded base
-			if( (lastDS-overhang5p) >= 1 ){
-			    double norm = double(lastDS-overhang5p)*vBrgs + (1.0-vBrgs);
-			    double pNck = vBrgs/norm;
-			    double u    = randomProb(!seedSpecified);
-			    double cumd = pNck;
-			    int    lastBeforeNick = overhang5p;
-			    while( (u>cumd) && (lastBeforeNick<lastDS) ){
-				cumd          += pNck;
-				lastBeforeNick+= 1;
-			    }
-			    //the residual mass sits on lastDS and stands for "no nick"
-			    if(lastBeforeNick<lastDS){
-				placedNick = true;
-				indexNick  = lastBeforeNick+1;
-			    }
-			}
-		    }
-
-		    //Placing a nick (maybe)
-		    for(int i=0;i<int(seq.size());i++){
-#ifdef DEBUG
-			cerr<<i<<"\t"<<placedNick<<endl;
-#endif
-			if(briggsLegacy)
-			    if(!placedNick)
-				if(randomProb(!seedSpecified) < vBrgs){ //nick is present
-				    placedNick=true;
-				    indexNick =i;
-				}
-
-
-			if(placedNick && (i>=indexNick) ){
-
-			    //in 5p overhang
-			    if((i+1)<=overhang5p){
-#ifdef DEBUG
-				cerr<<"5pn"<<endl;
-#endif
-				if(seq[i] == 'C'){
-				    if( randomProb(!seedSpecified) < sBrgs ){
-					deamPos.push_back(i+1);
-					seq[i] = 'T';
-					deaminated=true;
-				    }
-				}
-			    }else{
-
-				//in 3p overhang
-				if((int(seq.size())-i)<=overhang3p){
-#ifdef DEBUG
-				    cerr<<"3pn"<<endl;
-#endif
-				    if(seq[i] == 'G'){
-					if( randomProb(!seedSpecified) < sBrgs ){
-					    deamPos.push_back(i+1);
-					    seq[i] = 'A';
-					    deaminated=true;
-					}
-				    }
-				}else{ //in double strand
-#ifdef DEBUG
-				    cerr<<"ddn"<<endl;
-#endif						    
-				    if(seq[i] == 'G'){
-					if( randomProb(!seedSpecified) < dBrgs ){
-					    deamPos.push_back(i+1);
-					    seq[i] = 'A';
-					    deaminated=true;
-					}
-				    }
-				}
-			    }
-
-
-			}else{//No nick
-			
-
-			    //in 5p overhang
-			    if((i+1)<=overhang5p){
-#ifdef DEBUG
-				cerr<<"5p"<<endl;
-#endif
-				if(seq[i] == 'C'){
-				    if( randomProb(!seedSpecified) < sBrgs ){
-					deamPos.push_back(i+1);
-					seq[i] = 'T';
-					deaminated=true;
-				    }
-				}
-			    }else{
-
-				//in 3p overhang
-				if((int(seq.size())-i)<=overhang3p){
-#ifdef DEBUG
-				    cerr<<"3p"<<endl;
-#endif
-				    if(seq[i] == 'G'){
-					if( randomProb(!seedSpecified) < sBrgs ){
-					    deamPos.push_back(i+1);
-					    seq[i] = 'A';
-					    deaminated=true;
-					}
-				    }
-				}else{ //in double strand
-#ifdef DEBUG
-				    cerr<<"dd"<<endl;
-#endif
-				    if(seq[i] == 'C'){
-					if( randomProb(!seedSpecified) < dBrgs ){
-					    deamPos.push_back(i+1);
-					    seq[i] = 'T';
-					    deaminated=true;
-					}
-				    }
-				}
-			    }
-
-
-		
-			}//end no nick
-
-		    }//end loop each base
-
-		    if(verbose){
-			cerr<<"Read seq:"<<def<<" l="<<seq.size()<<" overhangs:"<<overhang5p<<"--"<<overhang3p;
-			if(placedNick)
-			    cerr<<" nick: "<<indexNick;
-		    
-			if(deaminated)
-			    cerr<<" added deamination "<<vectorToString(deamPos)<<endl;
-			else
-			    cerr<<" no deamination "<<endl;
-		    }
-	
-		}//overhangs do not meet
-
-	    }else{//no briggs
-
-#ifdef DEBUG
-		cerr<<"profFileSpecified         "<<profFileSpecified<<endl;
-		cerr<<"matrixFileSpecified         "<<matrixFileSpecified<<endl;
-		cerr<<"matrixFileSpecifiedNoMeth   "<<matrixFileSpecifiedNoMeth<<endl;
-		cerr<<"matrixFileSpecifiedWithMeth "<<matrixFileSpecifiedWithMeth<<endl;
-
-#endif
-
-		if(profFileSpecified           ||
-		   matrixFileSpecified         ||
-		   matrixFileSpecifiedNoMeth   ||
-		   matrixFileSpecifiedWithMeth ){
-		
-		    if(matrixFileSpecifiedNoMeth || matrixFileSpecifiedWithMeth ){
-			//Methylation is taken into account
-
-#ifdef DEBUG
-			cerr<<"Methylation lastRowMatrix="<<lastRowMatrix<<endl;
-#endif
-
-			for(int i=0;i<int(seq.size());i++){
-			    char originalBase = toupper(seq[i]);
-			    bool isMethylated = (originalBase != seq[i]);
-			    //cerr<<originalBase<<"\t"<<seq[i]<<endl;
-			    vector<substitutionRates> * sub5pToUse;
-			    vector<substitutionRates> * sub3pToUse;
-
-			    if(isMethylated){
-				sub5pToUse = &sub5pWiMeth ;
-				sub3pToUse = &sub3pWiMeth ;
-			    }else{
-				sub5pToUse = &sub5pNoMeth ;
-				sub3pToUse = &sub3pNoMeth ;
-			    }
-			    
-			    if(!isResolvedDNA(originalBase))
-				continue;
-
-			    double sumProb [5];
-			    double _sumProb[5];
-
-			    sumProb[0]  = 0.0;
-			    _sumProb[0] = 0.0;
-		     
-
-			    //5p
-			    if(i<(int(seq.size())/2)){
-				int b = baseResolved2int(originalBase);
-				double sum=0.0;
-				
-				int iToUseSub5 = i;
-				if(iToUseSub5>=int(sub5pToUse->size())){
-				    if(lastRowMatrix){
-					iToUseSub5 = int(sub5pToUse->size())-1;
-				    }else{
-					continue;
-				    }
-				}
-
-				for(int a=0;a<4;a++){
-				    if(a==b)
-					continue;
-				    int idx;
-				    if(a<b)
-					idx = b*3+a;
-				    else
-					idx = b*3+(a-1);			     
-				    sum           += sub5pToUse->at(iToUseSub5).s[idx];
-				    _sumProb[a+1]  = sub5pToUse->at(iToUseSub5).s[idx];
-				}
-				_sumProb[b+1] = 1.0 - sum;
-
-				double s=0;
-				for(int a=0;a<5;a++){			     
-				    s += _sumProb[a];
-				    sumProb[a]  = s;
-				}
-
-#ifdef DEBUG
-				for(int a=0;a<5;a++){
-				    cerr<<"M5p\t"<<i<<"\t"<<(int(seq.size())-i-1)<<"\t"<<iToUseSub5<<"\t"<<"XACGT"[a]<<"\t"<<_sumProb[a]<<"\t"<<isMethylated<<endl;
-				}
-#endif
-			 
-
-			 
-				double p = randomProb(!seedSpecified);
-				//bool f=false;
-				for(int a=0;a<4;a++){
-				    if( (sumProb[a]    <= p ) 
-					&&
-					(sumProb[a+1]  >= p ) ){				 
-
-					seq[i] = "ACGT"[a];
-					//f=true;
-					if(a!=b){
-					    deamPos.push_back(i+1);
-					    deaminated=true;
-					}
-
-					break;
-				    }
-				}
-
-			 			 
-			    }
-			    //3p
-			    else{
-
-				int b = baseResolved2int(originalBase);
-				double sum=0.0;
-
-				int iToUseSub3 = int(seq.size())-i-1;
-				if(iToUseSub3>=int(sub3pToUse->size())){
-				    if(lastRowMatrix){
-					iToUseSub3 = int(sub3pToUse->size())-1;
-				    }else{
-					continue;
-				    }
-				}
-
-
-				for(int a=0;a<4;a++){
-				    if(a==b)
-					continue;
-				    int idx;
-				    if(a<b)
-					idx = b*3+a;
-				    else
-					idx = b*3+(a-1);			     
-				    sum           += sub3pToUse->at( iToUseSub3 ).s[idx];
-				    _sumProb[a+1]  = sub3pToUse->at( iToUseSub3 ).s[idx];
-				}
-				_sumProb[b+1] = 1.0 - sum;
-
-
-				double s=0;
-				for(int a=0;a<5;a++){			     
-				    s += _sumProb[a];
-				    sumProb[a]  = s;
-				}
-			 
-#ifdef DEBUG
-				for(int a=0;a<5;a++){
-				    cerr<<"M3p\t"<<i<<"\t"<<(int(seq.size())-i-1)<<"\t"<<iToUseSub3<<"\t3p\t"<<"XACGT"[a]<<"\t"<<sumProb[a]<<"\t"<<isMethylated<<endl;
-				}
-#endif
-
-
-			 
-				double p = randomProb(!seedSpecified);
-				//bool f=false;
-				for(int a=0;a<4;a++){
-				    if( (sumProb[a]    <= p ) 
-					&&
-					(sumProb[a+1]  >= p ) ){				 
-					seq[i] = "ACGT"[a];
-					if(a!=b){
-					    deamPos.push_back( -(int(seq.size())-i ) );
-					    deaminated=true;
-					}
-					//f=true;
-					break;
-				    }
-				}
-
-
-
-			    }
-			}//end for
-		    }
-
-		    //else, we have a simple matrix no methylation
-		    else{
-#ifdef DEBUG
- 			cerr<<"unmethylated"<<endl;
-#endif
-			for(int i=0;i<int(seq.size());i++){
-			    if(!isResolvedDNA(seq[i]))
-				continue;
-			    double sumProb [5];
-			    double _sumProb[5];
-
-			    sumProb[0]  = 0.0;
-			    _sumProb[0] = 0.0;
-			    
-
-			    //5p
-			    if(i<(int(seq.size())/2)){
-				int b = baseResolved2int(seq[i]);
-				double sum=0.0;
-				
-				
-				int iToUseSub5 = i;
-				if(iToUseSub5>=int(sub5p.size())){
-				    if(lastRowMatrix){
-					iToUseSub5 = int(sub5p.size())-1;
-				    }else{
-					continue;
-				    }
-				}
-
-
-				for(int a=0;a<4;a++){
-				    if(a==b)
-					continue;
-				    int idx;
-				    if(a<b)
-					idx = b*3+a;
-				    else
-					idx = b*3+(a-1);			     
-				    sum += sub5p[iToUseSub5].s[idx];
-				    _sumProb[a+1] = sub5p[iToUseSub5].s[idx];
-				}
-				_sumProb[b+1] = 1.0 - sum;
-
-				double s=0;
-				for(int a=0;a<5;a++){			     
-				    s += _sumProb[a];
-				    sumProb[a]  = s;
-				}
-
-#ifdef DEBUG
-				for(int a=0;a<5;a++){
-				    cerr<<"5p\t"<<i<<"\t"<<(int(seq.size())-i-1)<<"\t"<<iToUseSub5<<"\t"<<"XACGT"[a]<<"\t"<<_sumProb[a]<<endl;
-				}
-#endif
-			 
-
-			 
-				double p = randomProb(!seedSpecified);
-				//bool f=false;
-				for(int a=0;a<4;a++){
-				    if( (sumProb[a]    <= p ) 
-					&&
-					(sumProb[a+1]  >= p ) ){				 
-
-					seq[i] = "ACGT"[a];
-					//f=true;
-					if(a!=b){
-					    deamPos.push_back(i+1);
-					    deaminated=true;
-					}
-
-					break;
-				    }
-				}
-
-			 			 
-			    }
-			    //3p
-			    else{
-
-				int b = baseResolved2int(seq[i]);
-				double sum=0.0;
-
-				int iToUseSub3 = int(seq.size())-i-1;
-				if(iToUseSub3>=int(sub3p.size())){
-				    if(lastRowMatrix){
-					iToUseSub3 = int(sub3p.size())-1;
-				    }else{
-					continue;
-				    }
-				}
-
-
-				for(int a=0;a<4;a++){
-				    if(a==b)
-					continue;
-				    int idx;
-				    if(a<b)
-					idx = b*3+a;
-				    else
-					idx = b*3+(a-1);			     
-				    sum += sub3p[ iToUseSub3 ].s[idx];
-				    _sumProb[a+1] = sub3p[ iToUseSub3 ].s[idx];
-				}
-				_sumProb[b+1] = 1.0 - sum;
-
-
-				double s=0;
-				for(int a=0;a<5;a++){			     
-				    s += _sumProb[a];
-				    sumProb[a]  = s;
-				}
-			 
-#ifdef DEBUG
-				for(int a=0;a<5;a++){
-				    cerr<<"3p\t"<<i<<"\t"<<(int(seq.size())-i-1)<<"\t"<<(iToUseSub3)<<"\t3p\t"<<"XACGT"[a]<<"\t"<<sumProb[a]<<endl;
-				}
-#endif
-
-
-			 
-				double p = randomProb(!seedSpecified);
-				//bool f=false;
-				for(int a=0;a<4;a++){
-				    if( (sumProb[a]    <= p ) 
-					&&
-					(sumProb[a+1]  >= p ) ){				 
-					seq[i] = "ACGT"[a];
-					if(a!=b){
-					    deamPos.push_back( -(int(seq.size())-i ) );
-					    deaminated=true;
-					}
-					//f=true;
-					break;
-				    }
-				}
-
-
-
-			    }
-			}//end for
-		    }//end if matrixFileSpecified
-
-		    //no matrix specified
-		}else{ 
-
-#ifdef DEBUG
-		    cerr<<"matrix file, singleDeam="<<singleDeam<<" doubleDeam="<<doubleDeam<<endl;
-#endif
-
-		    //MATRIX FILE
-		    if(singleDeam){ //Single strand will have C->T damage on both ends
-	    
-			//5p
-			for(int i=0;
-			    i<int(seq.size());
-			    i++){
-			    if(seq[i] == 'C'){
-				if( randomProb(!seedSpecified) < sub5p[i].s[5] ){
-				    deamPos.push_back(i+1);
-				    seq[i] = 'T';
-				    deaminated=true;
-				}
-			    }
-			}
-
-			//3p
-			for(int i=0;
-			    i<int(seq.size());
-			    i++){
-			    if(seq[i] == 'C'){
-				if( randomProb(!seedSpecified) < sub3p[ int(seq.size())-i-1 ].s[5] ){		
-				    deamPos.push_back( -(int(seq.size())-i));
-				    seq[i] = 'T';
-				    deaminated=true;
-				}
-			    }
-			}
-
-
-
-		    }
-
-		    if(doubleDeam){ //Double strand will have and C->T at the 5p end and G->A damage at the 3p end
-	    
-			//5p
-			for(int i=0;
-			    i<int(seq.size());
-			    i++){
-			    if(seq[i] == 'C'){
-				if( randomProb(!seedSpecified) < sub5p[i].s[5] ){
-				    deamPos.push_back(i+1);
-				    seq[i] = 'T';
-				    deaminated=true;
-				}
-			    }
-			}
-
-			//3p
-			for(int i=0;
-			    i<int(seq.size());
-			    i++){
-			    if(seq[i] == 'G'){
-				if( randomProb(!seedSpecified) < sub3p[ int(seq.size())-i-1 ].s[6] ){			
-				    deamPos.push_back( -(int(seq.size())-i));
-				    seq[i] = 'A';
-				    deaminated=true;
-				}
-
-			    }
-			}
-
-		    }
-		}//closes else no matrix specified
-
-		if(verbose){
-		    cerr<<"Read seq:"<<def;
-		    if(deaminated)
-			cerr<<" added deamination "<<vectorToString(deamPos)<<endl;
-		    else
-			cerr<<" no deamination "<<endl;
 		}
+	    }
 
-	    }//closes else no briggs
-	}//closes else no briggsss
+	}
+
+	if(doubleDeam){ //Double strand will have and C->T at the 5p end and G->A damage at the 3p end
+
+	    //5p
+	    for(int i=0;
+		i<int(seq.size());
+		i++){
+		if(seq[i] == 'C'){
+		    if( drawProb() < sub5p[i].s[5] ){
+			deamPos.push_back(i+1);
+			seq[i] = 'T';
+			deaminated=true;
+		    }
+		}
+	    }
+
+	    //3p
+	    for(int i=0;
+		i<int(seq.size());
+		i++){
+		if(seq[i] == 'G'){
+		    if( drawProb() < sub3p[ int(seq.size())-i-1 ].s[6] ){
+			deamPos.push_back( -(int(seq.size())-i));
+			seq[i] = 'A';
+			deaminated=true;
+		    }
+
+		}
+	    }
+
+	}
+
+	if(verbose){
+	    cerr<<"Read seq:"<<def;
+	    if(deaminated)
+		cerr<<" added deamination "<<vectorToString(deamPos)<<endl;
+	    else
+		cerr<<" no deamination "<<endl;
+	}
 
 	if(outBAMb){
 	    al.QueryBases  = seq;
 	    if(putDeamInName && deaminated){
 		if(!al.AddTag("XD", "Z",vectorToString(deamPos)) ) {
-		    cerr<<"Internal error, cannot add tag to BAM alignment "<<al.Name<<endl; 
-		    return 1; 
-		}	
+		    cerr<<"Internal error, cannot add tag to BAM alignment "<<al.Name<<endl;
+		    return 1;
+		}
 	    }
 	    writer.SaveAlignment(al);
 
@@ -2097,10 +1749,659 @@ int main (int argc, char *argv[]) {
 	}
     }
 
-    if(outFastagzb){
-	outFastagzfp.close();       
+    }else{//not legacyLoop
+
+    const bool methModel   = (matrixFileSpecifiedNoMeth || matrixFileSpecifiedWithMeth);
+    const bool matrixModel = (profFileSpecified || matrixFileSpecified || methModel);
+
+    //cumulative substitution probabilities, per matrix row and base
+    vector<cumulativeRow> cum5p;
+    vector<cumulativeRow> cum3p;
+    vector<cumulativeRow> cum5pWiMeth;
+    vector<cumulativeRow> cum3pWiMeth;
+    vector<cumulativeRow> cum5pNoMeth;
+    vector<cumulativeRow> cum3pNoMeth;
+
+    //An empty matrix makes the old code crash (see
+    //cumulativeSubstitutionNoRow()): write every record as soon as it is
+    //done, as the old code did, so that the output up to the crash is the same.
+    bool emptyMatrix = false;
+
+    if(!useBriggs && !useBriggsss && matrixModel){
+	if(methModel){
+	    buildCumulative(sub5pWiMeth,cum5pWiMeth);
+	    buildCumulative(sub3pWiMeth,cum3pWiMeth);
+	    buildCumulative(sub5pNoMeth,cum5pNoMeth);
+	    buildCumulative(sub3pNoMeth,cum3pNoMeth);
+	    emptyMatrix = (sub5pWiMeth.empty() || sub3pWiMeth.empty() ||
+			   sub5pNoMeth.empty() || sub3pNoMeth.empty() );
+	}else{
+	    buildCumulative(sub5p,cum5p);
+	    buildCumulative(sub3p,cum3p);
+	    emptyMatrix = (sub5p.empty() || sub3p.empty());
+	}
     }
-    
+
+    //The output used to be flushed after every line (endl). It now goes
+    //through this buffer, written out in large blocks. It is flushed before
+    //anything is written to stderr, so that stdout and stderr still come out
+    //in the same order when both go to the same place, and after every
+    //record in verbose mode (which writes to stderr for every read).
+    const bool flushEveryRecord = (verbose || (emptyMatrix && lastRowMatrix));
+    const size_t outBufMax = 64*1024;
+    string outBuf;
+    if(!outBAMb)
+	outBuf.reserve(outBufMax + 4096);
+
+    //Writes the buffer to stdout or to the -o file; with hard, also flushes
+    //them, like endl did. Through the ogzstream, gzwrite() still receives
+    //blocks of at most 303 bytes, all below the size of its input buffer, so
+    //deflate gets the same input blocks and the .gz file stays the same.
+    auto flushOutput = [&](bool hard){
+	if(!outBuf.empty()){
+	    if(outFastagzb)
+		outFastagzfp.write(outBuf.data(), outBuf.size());
+	    else
+		fwrite(outBuf.data(), 1, outBuf.size(), stdout);
+	    outBuf.clear();
+	}
+	if(hard){
+	    if(outFastagzb)
+		outFastagzfp.flush();
+	    else
+		fflush(stdout);
+	}
+    };
+
+    vector<int> deamPos;
+    string      id;      //defline of the current fasta record
+    string      seqFa;   //sequence of the current fasta record
+    const string emptyName;
+
+    //Adds deamination to seq, as the old loop did. Returns 1 on the internal
+    //error of the single-strand model, which the caller reports.
+    auto addDeamination = [&](string & seq,const string & def,bool & deaminated) -> int {
+
+	if(useBriggsss){
+#ifdef DEBUG
+		cerr<<"Briggs single-strand"<<endl;
+#endif
+
+	    int overhang5p=overhanggeo5p(generator);
+	    int overhang3p=overhanggeo3p(generator);
+
+	    if( (overhang5p+overhang3p)>=int(seq.size())){//all single strand
+
+		//just apply sBrgs over the entire fragment
+		for(int i=0;i<int(seq.size());i++){
+
+		    //both in 5p and 3p overhang, pick closest
+		    if( ((i+1)<=overhang5p) && ((int(seq.size())-i)<=overhang3p) ){
+			if(i<int(double(seq.size())*0.5)){
+			    if(seq[i] == 'C'){
+				if( drawProb() < sBrgs5p ){
+				    deamPos.push_back(i+1);
+				    seq[i] = 'T';
+				    deaminated=true;
+				}
+			    }
+			}else{
+			    if(seq[i] == 'C'){
+				if( drawProb() < sBrgs3p ){
+				    deamPos.push_back(i+1);
+				    seq[i] = 'T';
+				    deaminated=true;
+				}
+			    }
+			}
+
+		    }else{//just in one of them
+			//just in 3p overhand
+			if( !((i+1)<=overhang5p) &&  ((int(seq.size())-i)<=overhang3p) ){
+			    if(seq[i] == 'C'){
+				if( drawProb() < sBrgs3p ){
+				    deamPos.push_back(i+1);
+				    seq[i] = 'T';
+				    deaminated=true;
+				}
+			    }
+
+			}else{
+
+			    //just 5' overhang
+			    if(  ((i+1)<=overhang5p) && !((int(seq.size())-i)<=overhang3p) ){
+
+				if(seq[i] == 'C'){
+				    if( drawProb() < sBrgs5p ){
+					deamPos.push_back(i+1);
+					seq[i] = 'T';
+					deaminated=true;
+				    }
+				}
+
+			    }else{
+				return 1;
+			    }
+			}
+		    }//closes just in one of them
+		}//end for each base
+
+
+	    }else{
+
+		for(int i=0;i<int(seq.size());i++){
+
+		    //in 5p overhang
+		    if((i+1)<=overhang5p){
+#ifdef DEBUG
+			cerr<<"5p"<<endl;
+#endif
+			if(seq[i] == 'C'){
+			    if( drawProb() < sBrgs5p ){
+				deamPos.push_back(i+1);
+				seq[i] = 'T';
+				deaminated=true;
+			    }
+			}
+		    }else{
+
+			//in 3p overhang
+			if((int(seq.size())-i)<=overhang3p){
+#ifdef DEBUG
+			    cerr<<"3p"<<endl;
+#endif
+			    if(seq[i] == 'C'){
+				if( drawProb() < sBrgs3p ){
+				    deamPos.push_back(i+1);
+				    seq[i] = 'T';
+				    deaminated=true;
+				}
+			    }
+			}else{ //in double strand
+#ifdef DEBUG
+			    cerr<<"dd"<<endl;
+#endif
+			    if(seq[i] == 'C'){
+				if( drawProb() < dBrgs ){
+				    deamPos.push_back(i+1);
+				    seq[i] = 'T';
+				    deaminated=true;
+				}
+			    }
+			}
+		    }
+
+		}//end loop each base
+
+		if(verbose){
+		    cerr<<"Read seq:"<<def<<" l="<<seq.size()<<" overhangs:"<<overhang5p<<"--"<<overhang3p;
+
+		    if(deaminated)
+			cerr<<" added deamination "<<vectorToString(deamPos)<<endl;
+		    else
+			cerr<<" no deamination "<<endl;
+		}
+
+	    }//overhangs do not meet
+
+	    return 0;
+	}
+
+	if(useBriggs){
+#ifdef DEBUG
+		cerr<<"Briggs double-strand"<<endl;
+#endif
+	    int overhang5p;
+	    int overhang3p;
+
+	    if(briggsLegacy){
+		overhang5p=overhang(generator);
+		overhang3p=overhang(generator);
+	    }else{
+		//Briggs et al. 2007 assume overhangs are equally likely to extend the
+		//5' or the 3' strand, and the blunt-end repair step of the library
+		//preparation removes every 3' overhang while preserving 5' ones. Each
+		//end therefore carries an observable single-stranded region only half
+		//of the time, the other half being a point mass at zero. The two
+		//overhangs must also leave at least 2 bases of double-stranded DNA.
+		if(int(seq.size())<2){
+		    overhang5p=0;
+		    overhang3p=0;
+		}else{
+		    do{
+			overhang5p = (drawProb()<0.5) ? overhang(generator) : 0;
+			overhang3p = (drawProb()<0.5) ? overhang(generator) : 0;
+		    }while( (overhang5p+overhang3p) > (int(seq.size())-2) );
+		}
+	    }
+
+	    bool placedNick = false;
+	    int indexNick   = -1;
+	    if( (overhang5p+overhang3p)>=int(seq.size())){//all single strand
+
+		//just apply sBrgs over the entire fragment
+		for(int i=0;i<int(seq.size());i++){
+		    if(seq[i] == 'C'){
+			if( drawProb() < sBrgs ){
+			    deamPos.push_back(i+1);
+			    seq[i] = 'T';
+			    deaminated=true;
+			}
+		    }
+		}
+
+	    }else{
+
+		if(!briggsLegacy){
+		    //Briggs et al. 2007: nicks falling in a single-stranded overhang are
+		    //not observable, they merely shorten the overhang, so only the
+		    //double-stranded region can carry one. Fragments whose first nick is
+		    //followed by a second one on the opposite strand are lost during the
+		    //nick repair, which "causes the distribution of first nicks in the
+		    //sequenced fragments to be uniform rather than geometric".
+		    int lastDS = int(seq.size())-overhang3p-1; //last double-stranded base
+		    if( (lastDS-overhang5p) >= 1 ){
+			double norm = double(lastDS-overhang5p)*vBrgs + (1.0-vBrgs);
+			double pNck = vBrgs/norm;
+			double u    = drawProb();
+			double cumd = pNck;
+			int    lastBeforeNick = overhang5p;
+			while( (u>cumd) && (lastBeforeNick<lastDS) ){
+			    cumd          += pNck;
+			    lastBeforeNick+= 1;
+			}
+			//the residual mass sits on lastDS and stands for "no nick"
+			if(lastBeforeNick<lastDS){
+			    placedNick = true;
+			    indexNick  = lastBeforeNick+1;
+			}
+		    }
+		}
+
+		//Placing a nick (maybe)
+		for(int i=0;i<int(seq.size());i++){
+#ifdef DEBUG
+		    cerr<<i<<"\t"<<placedNick<<endl;
+#endif
+		    if(briggsLegacy)
+			if(!placedNick)
+			    if(drawProb() < vBrgs){ //nick is present
+				placedNick=true;
+				indexNick =i;
+			    }
+
+
+		    if(placedNick && (i>=indexNick) ){
+
+			//in 5p overhang
+			if((i+1)<=overhang5p){
+#ifdef DEBUG
+			    cerr<<"5pn"<<endl;
+#endif
+			    if(seq[i] == 'C'){
+				if( drawProb() < sBrgs ){
+				    deamPos.push_back(i+1);
+				    seq[i] = 'T';
+				    deaminated=true;
+				}
+			    }
+			}else{
+
+			    //in 3p overhang
+			    if((int(seq.size())-i)<=overhang3p){
+#ifdef DEBUG
+				cerr<<"3pn"<<endl;
+#endif
+				if(seq[i] == 'G'){
+				    if( drawProb() < sBrgs ){
+					deamPos.push_back(i+1);
+					seq[i] = 'A';
+					deaminated=true;
+				    }
+				}
+			    }else{ //in double strand
+#ifdef DEBUG
+				cerr<<"ddn"<<endl;
+#endif
+				if(seq[i] == 'G'){
+				    if( drawProb() < dBrgs ){
+					deamPos.push_back(i+1);
+					seq[i] = 'A';
+					deaminated=true;
+				    }
+				}
+			    }
+			}
+
+
+		    }else{//No nick
+
+
+			//in 5p overhang
+			if((i+1)<=overhang5p){
+#ifdef DEBUG
+			    cerr<<"5p"<<endl;
+#endif
+			    if(seq[i] == 'C'){
+				if( drawProb() < sBrgs ){
+				    deamPos.push_back(i+1);
+				    seq[i] = 'T';
+				    deaminated=true;
+				}
+			    }
+			}else{
+
+			    //in 3p overhang
+			    if((int(seq.size())-i)<=overhang3p){
+#ifdef DEBUG
+				cerr<<"3p"<<endl;
+#endif
+				if(seq[i] == 'G'){
+				    if( drawProb() < sBrgs ){
+					deamPos.push_back(i+1);
+					seq[i] = 'A';
+					deaminated=true;
+				    }
+				}
+			    }else{ //in double strand
+#ifdef DEBUG
+				cerr<<"dd"<<endl;
+#endif
+				if(seq[i] == 'C'){
+				    if( drawProb() < dBrgs ){
+					deamPos.push_back(i+1);
+					seq[i] = 'T';
+					deaminated=true;
+				    }
+				}
+			    }
+			}
+
+
+
+		    }//end no nick
+
+		}//end loop each base
+
+		if(verbose){
+		    cerr<<"Read seq:"<<def<<" l="<<seq.size()<<" overhangs:"<<overhang5p<<"--"<<overhang3p;
+		    if(placedNick)
+			cerr<<" nick: "<<indexNick;
+
+		    if(deaminated)
+			cerr<<" added deamination "<<vectorToString(deamPos)<<endl;
+		    else
+			cerr<<" no deamination "<<endl;
+		}
+
+	    }//overhangs do not meet
+
+	    return 0;
+	}
+
+	//no briggs: a substitution matrix (-matfile, -profile, -matfilenonmeth/-matfilemeth)
+	//For every resolved base, one draw p picks the first a with
+	//sumProb[a] <= p <= sumProb[a+1], as before.
+	const int len  = int(seq.size());
+	const int half = len/2;
+
+	if(methModel){
+	    //Methylation is taken into account: lowercase bases are methylated
+	    for(int i=0;i<len;i++){
+		const char c            = seq[i];
+		const char originalBase = asciiUpper(c);
+		const bool isMethylated = (originalBase != c);
+
+		const int b = resolvedBaseIndex(originalBase);
+		if(b < 0)
+		    continue;
+
+		const double * sumProb;
+		double         sumProbNoRow[5];
+
+		//5p
+		if(i<half){
+		    const vector<cumulativeRow> & cum = isMethylated ? cum5pWiMeth : cum5pNoMeth;
+		    int iToUseSub5 = i;
+		    if(iToUseSub5>=int(cum.size())){
+			if(lastRowMatrix){
+			    iToUseSub5 = int(cum.size())-1;
+			}else{
+			    continue;
+			}
+		    }
+		    if(iToUseSub5 >= 0){
+			sumProb = cum[iToUseSub5].c[b];
+		    }else{
+			flushOutput(true);
+			cumulativeSubstitutionNoRow(isMethylated ? sub5pWiMeth : sub5pNoMeth,iToUseSub5,b,true,sumProbNoRow);
+			sumProb = sumProbNoRow;
+		    }
+
+		    double p = drawProb();
+		    for(int a=0;a<4;a++){
+			if( (sumProb[a]    <= p )
+			    &&
+			    (sumProb[a+1]  >= p ) ){
+			    seq[i] = "ACGT"[a];
+			    if(a!=b){
+				deamPos.push_back(i+1);
+				deaminated=true;
+			    }
+			    break;
+			}
+		    }
+		}
+		//3p
+		else{
+		    const vector<cumulativeRow> & cum = isMethylated ? cum3pWiMeth : cum3pNoMeth;
+		    int iToUseSub3 = len-i-1;
+		    if(iToUseSub3>=int(cum.size())){
+			if(lastRowMatrix){
+			    iToUseSub3 = int(cum.size())-1;
+			}else{
+			    continue;
+			}
+		    }
+		    if(iToUseSub3 >= 0){
+			sumProb = cum[iToUseSub3].c[b];
+		    }else{
+			flushOutput(true);
+			cumulativeSubstitutionNoRow(isMethylated ? sub3pWiMeth : sub3pNoMeth,iToUseSub3,b,true,sumProbNoRow);
+			sumProb = sumProbNoRow;
+		    }
+
+		    double p = drawProb();
+		    for(int a=0;a<4;a++){
+			if( (sumProb[a]    <= p )
+			    &&
+			    (sumProb[a+1]  >= p ) ){
+			    seq[i] = "ACGT"[a];
+			    if(a!=b){
+				deamPos.push_back( -(len-i) );
+				deaminated=true;
+			    }
+			    break;
+			}
+		    }
+		}
+	    }//end for
+	}else{
+	    //a simple matrix, no methylation: seq is already uppercase
+	    for(int i=0;i<len;i++){
+		const int b = resolvedBaseIndex(seq[i]);
+		if(b < 0)
+		    continue;
+
+		const double * sumProb;
+		double         sumProbNoRow[5];
+
+		//5p
+		if(i<half){
+		    int iToUseSub5 = i;
+		    if(iToUseSub5>=int(cum5p.size())){
+			if(lastRowMatrix){
+			    iToUseSub5 = int(cum5p.size())-1;
+			}else{
+			    continue;
+			}
+		    }
+		    if(iToUseSub5 >= 0){
+			sumProb = cum5p[iToUseSub5].c[b];
+		    }else{
+			flushOutput(true);
+			cumulativeSubstitutionNoRow(sub5p,iToUseSub5,b,false,sumProbNoRow);
+			sumProb = sumProbNoRow;
+		    }
+
+		    double p = drawProb();
+		    for(int a=0;a<4;a++){
+			if( (sumProb[a]    <= p )
+			    &&
+			    (sumProb[a+1]  >= p ) ){
+			    seq[i] = "ACGT"[a];
+			    if(a!=b){
+				deamPos.push_back(i+1);
+				deaminated=true;
+			    }
+			    break;
+			}
+		    }
+		}
+		//3p
+		else{
+		    int iToUseSub3 = len-i-1;
+		    if(iToUseSub3>=int(cum3p.size())){
+			if(lastRowMatrix){
+			    iToUseSub3 = int(cum3p.size())-1;
+			}else{
+			    continue;
+			}
+		    }
+		    if(iToUseSub3 >= 0){
+			sumProb = cum3p[iToUseSub3].c[b];
+		    }else{
+			flushOutput(true);
+			cumulativeSubstitutionNoRow(sub3p,iToUseSub3,b,false,sumProbNoRow);
+			sumProb = sumProbNoRow;
+		    }
+
+		    double p = drawProb();
+		    for(int a=0;a<4;a++){
+			if( (sumProb[a]    <= p )
+			    &&
+			    (sumProb[a+1]  >= p ) ){
+			    seq[i] = "ACGT"[a];
+			    if(a!=b){
+				deamPos.push_back( -(len-i) );
+				deaminated=true;
+			    }
+			    break;
+			}
+		    }
+		}
+	    }//end for
+	}
+
+	if(verbose){
+	    cerr<<"Read seq:"<<def;
+	    if(deaminated)
+		cerr<<" added deamination "<<vectorToString(deamPos)<<endl;
+	    else
+		cerr<<" no deamination "<<endl;
+	}
+
+	return 0;
+    };
+
+    while(true){
+
+	if(outBAMb){
+	    BamAlignment al;
+	    if(!reader.GetNextAlignment(al))
+		break;
+
+	    //work on al.QueryBases directly, it used to be copied to seq and back
+	    string & seq = al.QueryBases;
+	    if(!methModel){
+		upperCaseASCII(seq);
+	    }
+
+	    bool deaminated=false;
+	    deamPos.clear();
+
+	    if(f%100000 == 0 && f!=0){
+		cerr<<"Produced "<<thousandSeparator(f)<<endl;
+	    }
+	    f++;
+
+	    if(addDeamination(seq,al.Name,deaminated) != 0){
+		cerr<<"Internal error in full overhang, contact developers "<<al.Name<<endl;
+		return 1;
+	    }
+
+	    if(putDeamInName && deaminated){
+		if(!al.AddTag("XD", "Z",vectorToString(deamPos)) ) {
+		    cerr<<"Internal error, cannot add tag to BAM alignment "<<al.Name<<endl;
+		    return 1;
+		}
+	    }
+	    writer.SaveAlignment(al);
+
+	}else{
+	    int st = fastaIn.next(id,seqFa);
+	    if(st == 0)
+		break;
+	    if(st < 0){ //same message and exit code as FastQParser
+		flushOutput(true);
+		cerr<<"Parse error#1 with line "<<id<<endl;
+		exit(1);
+	    }
+
+	    if(!methModel){
+		upperCaseASCII(seqFa);
+	    }
+
+	    bool deaminated=false;
+	    deamPos.clear();
+
+	    if(f%100000 == 0 && f!=0){
+		flushOutput(!outFastagzb);
+		cerr<<"Produced "<<thousandSeparator(f)<<endl;
+	    }
+	    f++;
+
+	    if(addDeamination(seqFa,id,deaminated) != 0){
+		flushOutput(true);
+		cerr<<"Internal error in full overhang, contact developers "<<emptyName<<endl;
+		return 1;
+	    }
+
+	    outBuf.append(id);
+	    if(putDeamInName && deaminated){
+		outBuf.append("_DEAM:");
+		appendIntList(outBuf,deamPos);
+	    }
+	    outBuf.push_back('\n');
+	    outBuf.append(seqFa);
+	    outBuf.push_back('\n');
+
+	    if(flushEveryRecord)
+		flushOutput(true);
+	    else if(outBuf.size() >= outBufMax)
+		flushOutput(false);
+	}
+    }
+
+    if(!outBAMb)
+	flushOutput(true);
+
+    }//end not legacyLoop
+
+    if(outFastagzb){
+	outFastagzfp.close();
+    }
+
     if(outBAMb){
         reader.Close();
         writer.Close();
