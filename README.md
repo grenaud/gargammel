@@ -326,6 +326,11 @@ single-end only), MSv1 (MiSeq v1, 250bp), MSv3 (MiSeq v3, 250bp) and NS50
 single- or paired-end; when `-rl` is not given and the default of 75bp is
 longer than that (GA1, MinS), the longest allowed length is used.
 
+Three current instruments, whose profiles were measured with seqProf on
+Genome in a Bottle data rather than taken from ART, are also available, with
+their own indel rates: NOV6 (NovaSeq 6000, 151bp), NOVX (NovaSeq X, 150bp)
+and AVTI (Element AVITI, 150bp). See "Profiles of current instruments" below.
+
 
 
 Simulating ancient DNA in one line:
@@ -504,7 +509,8 @@ It writes the same reads as adptSim followed by the art_illumina that
 gargammel builds. seqSim follows art_illumina draw for draw with the same
 random number generator, so for the same amplicons and seed the FASTQ is
 byte-for-byte identical, with or without indels, single- or paired-end, on all
-eleven sequencing systems. `--adptseed` stands in for adptSim's `--seed`, which
+eleven of art_illumina's sequencing systems (and on NOV6, NOVX and AVTI, when
+art_illumina is given their profile files and rates). `--adptseed` stands in for adptSim's `--seed`, which
 covers the random bases that pad fragments shorter than read plus adapter. The
 reads match art_illumina exactly, not just statistically.
 
@@ -669,7 +675,9 @@ if the indel rate is something your analysis is sensitive to:
 
 * they were estimated on **35bp reads on the Illumina chemistry of around
   2010**, so they are not a description of any current platform;
-* they are the same **whichever platform you select with `-ss`**. This is
+* they are the same **whichever of art_illumina's platforms you select with
+  `-ss`** (seqSim's NOV6, NOVX and AVTI come with rates of their own, see
+  "Profiles of current instruments" below). This is
   unlike the substitution errors, which are drawn from the empirical quality
   profile of the platform you chose, and so do track it;
 * the per-read numbers above follow from the per-base rate and nothing else.
@@ -684,6 +692,79 @@ gapped alignments will give you one — pass it to art_illumina directly with
 
     Huang, Weichun, et al. "ART: a next-generation sequencing read simulator."
     Bioinformatics 28.4 (2012): 593-594.
+
+
+Profiles of current instruments: NovaSeq 6000, NovaSeq X and Element AVITI
+-------------------------------------------------------------------------------------
+
+ART's quality profiles stop at the instruments of 2016. `-ss NOV6` (NovaSeq
+6000), `-ss NOVX` (NovaSeq X) and `-ss AVTI` (Element AVITI) give profiles of
+current instruments, measured with seqProf (next section) on public paired-end
+runs (2x150, 2x151 on the NovaSeq 6000) of the Genome in a Bottle sample HG002, over the 55.9 Mb of chr20
+where the GIAB v5.0q benchmark calls HG002 homozygous for the reference:
+
+    gargammel.pl -ss AVTI --comp 0,0,1 -n 1000000 -l 40 -o data/simulation data/
+    src/seqSim -ss NOVX -p -l 150 --seed 4 --adptseed 3 -o sim_s fragments.fa.gz
+
+| -ss | instrument | read length | mean quality R1/R2 | substitutions R1/R2 | indels per base (ins./del., R1) |
+|---|---|---|---|---|---|
+| NOV6 | NovaSeq 6000 | 151 | 35.9 / 35.5 | 0.0019 / 0.0033 | 6.4e-6 / 8.5e-6 |
+| NOVX | NovaSeq X (25B) | 150 | 38.8 / 38.8 | 0.0018 / 0.0021 | 8.1e-6 / 8.9e-6 |
+| AVTI | Element AVITI (UltraQ) | 150 | 43.7 / 42.8 | 0.00055 / 0.0011 | 2.5e-6 / 2.1e-6 |
+
+Each comes with the insertion and deletion rates measured in the same data,
+which seqSim (and gargammel.pl, for both `--sim` choices) uses unless
+`-ir`/`-dr`/`-ir2`/`-dr2` or `--noindel` say otherwise. They are 10 to 25
+times lower than art_illumina's fixed defaults on the NovaSeqs, and 35 to 130
+times lower on the AVITI; every other `-ss` keeps those defaults (see
+"Sequencing indels" above). art_illumina has no built-in profile for
+these three systems, so with `--sim art` gargammel.pl hands it the profile
+files and the rates; the reads are the same as with `--sim seqsim`.
+
+The data, the trusted regions, the full statistics and the commands are in
+`src/seqsim_profiles/README.md` and `src/seqsim_profiles/giab/`. As with every
+ART profile, only the qualities are reproduced, and the substitutions are drawn
+uniformly over the three other bases, while real runs have a skewed spectrum
+(on the NovaSeq 6000, A>C, C>A, G>T, T>A and T>G dominate).
+
+**Trusted regions from conserved primate proteins.** A profile needs regions
+where the sample matches the reference. For a sample without a truth set like
+GIAB's, conserved proteins offer such regions: the coding sequence of the 1,919
+human proteins that are identical over their full length in ten other primate
+genomes (miniprot alignments of the Ensembl proteome, from our PrimateProteins
+project). The three profiles were measured again over the coding sequence
+(Ensembl 111, GRCh38) of the 1,378 of these proteins in that project's exon
+set: 250 kb, of which 234 kb remain once restricted to its exons and to pieces
+of at least 50 bp identical in both references. HG002 has 0.19 GIAB benchmark
+variants per kb there, against 0.69 in coding sequence at large, 0.89 in the
+UTRs of the same exons (measured apart, 531 kb) and 1.62 on chr20. On all
+three instruments:
+
+* seqProf's variation mask is enough for a single-individual sample at this
+  depth (30-80x; the mask needs 10 reads at a site to act). Over that coding
+  sequence, the profile made with the mask alone equals the one made after
+  also removing GIAB's variants: the mean quality of a cycle differs by 0.004
+  at most on average, and the substitution rate of both reads together by 0.4%
+  at most.
+* The mask is needed. Counting every mismatch, HG002's own variants add 1.3e-4
+  mismatches per base in the coding sequence, 3.6e-4 over whole exons and 5e-4
+  in the UTRs, as its benchmark SNVs predict (within 5%). That alone caps the
+  measurable quality near Q39 in the coding sequence and Q34.5 over whole
+  exons, whatever the instrument; unmasked, the best bases of the three come
+  out at Q36-38 and Q33-35.
+* Masked, the conserved coding sequence gives the calibration of chr20 within
+  a Phred unit in every quality bin with more than about 100 mismatches:
+  reported Q37 of the NovaSeq 6000 is empirically Q40.1 there and Q39.3 on
+  chr20, Q40 of the NovaSeq X 39.0 and 39.2, Q45 of the AVITI about 50.5 and
+  50.0 (110 mismatches in the coding sequence). In the UTRs, masked, the error
+  rate of bases of Q30 and above is that of the coding sequence within 12%;
+  unmasked it is 2.4-3.2 times higher.
+* The quality distributions themselves depend on the region: reads that touch
+  this coding sequence carry 0.16-0.23 more in mean quality per cycle than
+  chr20 reads on the NovaSeqs (on the AVITI they differ by 0.02-0.06),
+  probably because of their sequence context. So the built-in profiles, which
+  stand for whole-genome runs, were made over chr20, and conserved coding
+  sequence is best used to measure error rates and calibration.
 
 
 Building a sequencing-error profile from your own data:

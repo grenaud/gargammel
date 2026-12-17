@@ -494,6 +494,11 @@ sub usage
 \t\t\t\t\t\t   MSv1 - MiSeq v1            (250bp)
 \t\t\t\t\t\t   MSv3 - MiSeq v3            (250bp)
 \t\t\t\t\t\t   NS50 - NextSeq 500 v2      (75bp)
+\t\t\t\t\t\t   Measured with seqProf on Genome in a Bottle HG002, with their
+\t\t\t\t\t\t   own indel rates (see src/seqsim_profiles/README.md):
+\t\t\t\t\t\t   NOV6 - NovaSeq 6000        (151bp)
+\t\t\t\t\t\t   NOVX - NovaSeq X           (150bp)
+\t\t\t\t\t\t   AVTI - Element AVITI       (150bp)
 \t\t\t\t\t\t   If -rl is not given and the default read length is longer
 \t\t\t\t\t\t   than the system allows, the longest it allows is used.
 
@@ -683,7 +688,17 @@ if(index($adapterR, "N") != -1) {
 # long as the reads; MinS has a profile for the first read only.
 my %ssmaxlen = ( "GA1"  =>  44, "GA2"  =>  75, "HS10" => 100, "HS20" => 100,
                  "HS25" => 150, "HSXn" => 150, "HSXt" => 150, "MinS" =>  50,
-                 "MSv1" => 250, "MSv3" => 250, "NS50" =>  75 );
+                 "MSv1" => 250, "MSv3" => 250, "NS50" =>  75,
+                 "NOV6" => 151, "NOVX" => 150, "AVTI" => 150 );
+# The systems whose profiles were measured with seqProf on Genome in a Bottle
+# data (src/seqsim_profiles/README.md) rather than taken from ART: their profile
+# files, and the indel rates (-ir -dr -ir2 -dr2) measured in the same data.
+# seqSim has them built in (-ss); art_illumina does not know them, so with
+# --sim art they are handed to it as -1/-2 files and explicit rates, which
+# gives the same reads as seqSim -ss for the same seed.
+my %seqprofsys = ( "NOV6" => [ "NovaSeq6000L151R1", "NovaSeq6000L151R2", "6.44e-06", "8.5e-06",  "8.33e-06", "1.02e-05" ],
+                   "NOVX" => [ "NovaSeqXL150R1",    "NovaSeqXL150R2",    "8.07e-06", "8.92e-06", "8.91e-06", "1.01e-05" ],
+                   "AVTI" => [ "AVITIL150R1",       "AVITIL150R2",       "2.47e-06", "2.06e-06", "2.34e-06", "1.77e-06" ] );
 if( defined $profileprefix ){
   @profilefiles = ($profileprefix."R1.txt");
   push(@profilefiles, $profileprefix."R2.txt") if(!$se);
@@ -2016,7 +2031,17 @@ runcmd($cmdad);
 #                      #
 ########################
 
-my $cmdsq="".shq($artprog).seedArg("-rs").qualityArgs($ss, @profilefiles)." -amp -na ";
+# art_illumina has no -ss for the systems profiled with seqProf: give it their
+# files, and their indel rates unless --noindel zeroes them below.
+my @artprofilefiles = @profilefiles;
+my $artindels = "";
+if( !@profilefiles && (exists $seqprofsys{$ss}) ){
+  my @sp = @{ $seqprofsys{$ss} };
+  @artprofilefiles = ($pathdir."/src/seqsim_profiles/".$sp[0].".txt");
+  push(@artprofilefiles, $pathdir."/src/seqsim_profiles/".$sp[1].".txt") if(!$se);
+  $artindels = " -ir ".$sp[2]." -dr ".$sp[3]." -ir2 ".$sp[4]." -dr2 ".$sp[5]." " if(!$noindel);
+}
+my $cmdsq="".shq($artprog).seedArg("-rs").qualityArgs($ss, @artprofilefiles)." -amp -na ".$artindels;
 if($se){
   $cmdsq .= "    ";
 }else{
