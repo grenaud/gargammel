@@ -1,6 +1,37 @@
 gargammel release notes
 =====================================================================================
 
+Unreleased
+-------------------------------------------------------------------------------------
+
+### Faster, with the same output
+fragSim, deamSim, adptSim, seqSim and gargammel.pl are faster, and for the same arguments and seed every file they write is byte-for-byte what 1.3.0 writes (the gzip and BAM files included), as are the exit codes and the messages, progress lines aside. The random draws are the same, in the same order; only how the work around them is done changed. Measured on hg38 chr21, 1M fragments, one core, median of 5 runs (baseline 1.3.0 -> now):
+
+| program | run | 1.3.0 | now |
+|---|---|---|---|
+| fragSim | `-f sizefreq -m 30 -M 150 -uniq -tag` (as gargammel.pl calls it) | 4.0 s | 1.4 s |
+| fragSim | `-s sizedist --comp dnacomp.txt --dist 1` | 9.2 s | 2.7 s |
+| fragSim | a genome in 11,678 contigs | 9.4 s | 1.2 s |
+| deamSim | `-damage` (Briggs) | 3.0 s | 1.3 s |
+| deamSim | `-matfile single-` | 4.5 s | 2.4 s |
+| adptSim | `-artp`, plain | 3.7 s | 1.0 s |
+| seqSim | `-ss HS25 -p -l 75`, plain output | 1.18 s | 0.93 s |
+| seqSim | single-end, `-l 100`, plain output | 0.74 s | 0.46 s |
+| gargammel.pl | 1M fragments, three groups, damage, default `--threads 2` | 30.9 s | 18.8 s |
+
+Where a gzip or BAM file is written, compressing it is most of the time, and the compressed bytes must not change, so the gain there is smaller (a few percent for seqSim with `-gz`).
+
+* fragSim: the sequence is copied from the memory-mapped FASTA line by line instead of base by base, the contig of a drawn position and the length of a `-f` draw are found by binary search instead of a linear scan, reverse complements and base checks go through tables, deflines are built without stringstreams, and the output is written in 1 MB blocks instead of flushed after every record (it is flushed before every message on stderr, so the two still interleave as before).
+* deamSim: buffered output and a lighter FASTA reader (same blocks read from gzip input), the cumulative probabilities of the matrix models (`-matfile`, `-profile`, methylation) computed once per row instead of for every base, and an inline copy of glibc's `rand()`, the generator behind the draws, used only with `--seed` and only after checking at start-up that it gives the same numbers as the C library's (otherwise `rand()` is called as before).
+* adptSim: its own FASTA reader, upper-casing and reverse-complementing in one pass, padding in place, buffered output, and each gzipped output compressed in a thread of its own (the same zlib calls on the same bytes, so the same gzip file).
+* seqSim: ART's random number generator computes its values in blocks, the indel draws compare several values at once, qualities and errors are drawn and written in one pass, and FASTQ records go straight into the output buffer. The draws are the same; `-t` still gives the same bytes whatever its value.
+* gargammel.pl: each damage stage (deamSim) runs alongside the fragSim stage that feeds it, and the three groups (endogenous, bacterial, contaminant) overlap, within the limit set by `--threads` (1 restores the old one-after-the-other order). Each file is still written as before, by the same commands, so its bytes are the same; a no-damage run copies the gzipped fragments instead of decompressing and recompressing them, when that gives the same bytes. TERM and HUP now stop the running commands and remove gargammel.pl's temporary directory before gargammel.pl dies by the signal, where 1.3.0 left its commands running; an INT or QUIT sent to the gargammel.pl process alone (not from the terminal) now stops the run, where 1.3.0 ignored it. A Ctrl-C behaves as before.
+* Each program has a differential test, `tests/speed/compare_*.sh`, that runs it and a reference build over a matrix of options, inputs and seeds and compares everything they write with cmp: together about 5,200 comparisons, none differing.
+* Pre-existing bugs whose fix would change the output were left alone, and are listed here instead:
+  * deamSim `-mat` and `-mapdamage` (without `-matfile`/`-profile`) read past the end of the damage matrix for fragments longer than its rows (70 in the mapDamage examples), so the damage of those fragments depends on whatever memory lies there: the same command and seed can give other reads on another run, machine or build. This affects `gargammel.pl -mapdamage` with fragments longer than the matrix.
+  * fragSim loops forever on a fragment longer than its contig without `--circ`, and dies with SIGFPE on an empty contig.
+* `make -j` could fail in a clean tree (several targets ran `make -C src` at once); use `make` or `make -C src -j4`.
+
 1.3.0
 -------------------------------------------------------------------------------------
 
