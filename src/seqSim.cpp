@@ -604,8 +604,32 @@ static const BuiltIn BUILTINS[] = {
     { "MSv1", "MiSeq v1",              250, "EmpMiSeq250R1",         "EmpMiSeq250R2" },
     { "MSv3", "MiSeq v3",              250, "MiSeqv3L250R1",         "MiSeqv3L250R2" },
     { "NS50", "NextSeq 500 v2",        75,  "NextSeq500v2L75R1",     "NextSeq500v2L75R2" },
+    // Not from ART: measured by seqProf on Genome in a Bottle HG002 data, see
+    // src/seqsim_profiles/README.md.
+    { "NOV6", "NovaSeq 6000",          151, "NovaSeq6000L151R1",     "NovaSeq6000L151R2" },
+    { "NOVX", "NovaSeq X",             150, "NovaSeqXL150R1",        "NovaSeqXL150R2" },
+    { "AVTI", "Element AVITI",         150, "AVITIL150R1",           "AVITIL150R2" },
 };
 static const int NBUILTINS = sizeof(BUILTINS)/sizeof(BUILTINS[0]);
+
+// Default insertion and deletion rates (per base; first read, then second
+// read) of the systems whose profiles were measured by seqProf rather than
+// taken from ART: the rates seqProf observed in the same data.  They are used
+// unless -ir/-dr/-ir2/-dr2 or --noindel are given.  The ART systems keep
+// art_illumina's defaults (-ir 9e-5 -dr 1.1e-4 -ir2 1.5e-4 -dr2 2.3e-4).
+struct SystemIndels { const char* sys; double ir, dr, ir2, dr2; };
+static const SystemIndels SYSTEM_INDELS[] = {
+    { "NOV6", 6.44e-06, 8.5e-06,  8.33e-06, 1.02e-05 },
+    { "NOVX", 8.07e-06, 8.92e-06, 8.91e-06, 1.01e-05 },
+    { "AVTI", 2.47e-06, 2.06e-06, 2.34e-06, 1.77e-06 },
+};
+static const int NSYSTEM_INDELS = sizeof(SYSTEM_INDELS)/sizeof(SYSTEM_INDELS[0]);
+
+static const SystemIndels* system_indels(const string& sys){
+    for(int i=0; i<NSYSTEM_INDELS; i++)
+        if(sys == SYSTEM_INDELS[i].sys) return &SYSTEM_INDELS[i];
+    return NULL;
+}
 
 static string embedded_profile_text(const string& name){
     for(int i=0; i<seqSimNumEmbeddedProfiles; i++){
@@ -995,6 +1019,10 @@ static void usage(ostream& os){
 "                         HSXt HiSeqX TruSeq (150bp)             MinS MiniSeq TruSeq (50bp, single-end)\n"
 "                         MSv1 MiSeq v1 (250bp)                  MSv3 MiSeq v3 (250bp)\n"
 "                         NS50 NextSeq500 v2 (75bp)\n"
+"                       Measured on Genome in a Bottle HG002 with seqProf (not from ART),\n"
+"                       with their own default indel rates (see -ir):\n"
+"                         NOV6 NovaSeq 6000 (151bp)              NOVX NovaSeq X (150bp)\n"
+"                         AVTI Element AVITI (150bp)\n"
 "    -1 [file]          First-read quality profile, in ART's format (overrides -ss)\n"
 "    -2 [file]          Second-read quality profile (required with -1 and -p)\n"
 "    -qs [n]            Shift every first-read quality score by n (art_illumina -qs)\n"
@@ -1004,6 +1032,10 @@ static void usage(ostream& os){
 "    -dr [rate]         First-read deletion rate   (default: 0.00011)\n"
 "    -ir2 [rate]        Second-read insertion rate (default: 0.00015)\n"
 "    -dr2 [rate]        Second-read deletion rate  (default: 0.00023)\n"
+"                       These four defaults are art_illumina's.  With -ss NOV6, NOVX or AVTI\n"
+"                       the defaults are instead the rates measured for that system\n"
+"                       (NOV6: 6.44e-6 8.5e-6 8.33e-6 1.02e-5; NOVX: 8.07e-6 8.92e-6 8.91e-6 1.01e-5;\n"
+"                       AVTI: 2.47e-6 2.06e-6 2.34e-6 1.77e-6, in the order -ir -dr -ir2 -dr2)\n"
 "    --noindel          No insertions or deletions (same as -ir 0 -dr 0 -ir2 0 -dr2 0)\n"
 "    -k [n]             Maximum number of insertions, and of deletions, per read\n"
 "    -nf [n]            Drop reads whose template has >= n Ns, 0 to keep them (default: 1)\n"
@@ -1074,6 +1106,7 @@ static int seqsim_main(int argc, char* argv[]){
     int qs = 0, qs2 = 0;
     int minq = 0, maxq = MAX_QUAL;
     double insRate = 0.00009, delRate = 0.00011, insRate2 = 0.00015, delRate2 = 0.00023;
+    bool insGiven = false, delGiven = false, insGiven2 = false, delGiven2 = false;
     bool noindel = false;
     int maxNumIndel = -1;
     int max_num_n = 1;
@@ -1116,10 +1149,10 @@ static int seqsim_main(int argc, char* argv[]){
         else if(a == "-qs2" || a == "--qShift2"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal("-qs2 needs an integer"); qs2 = (int)lv; }
         else if(a == "-qL" || a == "--minQ"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv < 0 || lv > MAX_QUAL) fatal("-qL must be in [0,93]"); minq = (int)lv; }
         else if(a == "-qU" || a == "--maxQ"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv <= 0 || lv > MAX_QUAL) fatal("-qU must be in [1,93]"); maxq = (int)lv; }
-        else if(a == "-ir" || a == "--insRate"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-ir needs a rate in [0,1]"); insRate = dv; }
-        else if(a == "-dr" || a == "--delRate"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-dr needs a rate in [0,1]"); delRate = dv; }
-        else if(a == "-ir2" || a == "--insRate2"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-ir2 needs a rate in [0,1]"); insRate2 = dv; }
-        else if(a == "-dr2" || a == "--delRate2"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-dr2 needs a rate in [0,1]"); delRate2 = dv; }
+        else if(a == "-ir" || a == "--insRate"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-ir needs a rate in [0,1]"); insRate = dv; insGiven = true; }
+        else if(a == "-dr" || a == "--delRate"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-dr needs a rate in [0,1]"); delRate = dv; delGiven = true; }
+        else if(a == "-ir2" || a == "--insRate2"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-ir2 needs a rate in [0,1]"); insRate2 = dv; insGiven2 = true; }
+        else if(a == "-dr2" || a == "--delRate2"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-dr2 needs a rate in [0,1]"); delRate2 = dv; delGiven2 = true; }
         else if(a == "--noindel"){ noindel = true; }
         else if(a == "-k" || a == "--maxIndel"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal("-k needs an integer"); maxNumIndel = (int)lv; }
         else if(a == "-nf" || a == "--maskN"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal("-nf needs an integer"); max_num_n = (int)lv; }
@@ -1170,6 +1203,7 @@ static int seqsim_main(int argc, char* argv[]){
 
     // ---- profiles ----
     Profile prof1, prof2;
+    bool sysIndels = false;   // the indel rates of a seqProf-profiled system are in use
     if(!qprof1.empty()){
         if(!seqsys.empty()) cerr << "seqSim: warning: -ss is ignored as a custom quality profile was given" << endl;
         if(paired && qprof2.empty()) fatal("please provide the second-read quality profile with -2");
@@ -1183,6 +1217,16 @@ static int seqsim_main(int argc, char* argv[]){
         if(!qprof2.empty()) fatal("please provide the first-read quality profile with -1");
         if(seqsys.empty()) seqsys = "HS25";
         const BuiltIn* b = pick_builtin(seqsys, read_len);
+        // The systems profiled by seqProf come with the indel rates measured in the
+        // same data; a rate given on the command line, or --noindel, wins.
+        const SystemIndels* si = system_indels(b->sys);
+        if(si != NULL && !noindel){
+            if(!insGiven)  insRate  = si->ir;
+            if(!delGiven)  delRate  = si->dr;
+            if(!insGiven2) insRate2 = si->ir2;
+            if(!delGiven2) delRate2 = si->dr2;
+            sysIndels = true;
+        }
         parse_profile(embedded_profile_text(b->r1), b->r1, prof1);
         prof1.desc = string(b->sys)+" ("+b->longname+") built-in profile "+b->r1;
         if(paired){
@@ -1405,6 +1449,9 @@ static int seqsim_main(int argc, char* argv[]){
         cerr << "seqSim: seed " << seed;
         if(!amplicon) cerr << ", adapter padding seed " << adptSeed;
         cerr << endl;
+        if(sysIndels)
+            cerr << "seqSim: indel rates of " << seqsys << ": -ir " << insRate << " -dr " << delRate
+                 << " -ir2 " << insRate2 << " -dr2 " << delRate2 << endl;
         cerr << "seqSim: output " << out1;
         if(paired) cerr << " " << out2;
         cerr << endl;

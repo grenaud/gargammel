@@ -1199,16 +1199,54 @@ test_seqSim() {
 	fail "--help credits ART and cites it"
     fi
     run ss-profiles "$prog" --profiles
-    eq "--profiles lists the 14 built-in profiles of art_illumina -ss" 14 "$(wc -l < "$W/ss-profiles.out" | tr -d ' ')"
-    eq "--profiles covers the 11 sequencing systems" \
-       "GA1,GA2,HS10,HS20,HS25,HSXn,HSXt,MSv1,MSv3,MinS,NS50," \
-       "$(cut -f1 "$W/ss-profiles.out" | sort -u | tr '\n' ',')"
+    eq "--profiles lists the 17 built-in profiles (14 of art_illumina -ss, 3 measured with seqProf)" 17 "$(wc -l < "$W/ss-profiles.out" | tr -d ' ')"
+    eq "--profiles covers the 14 sequencing systems" \
+       "AVTI,GA1,GA2,HS10,HS20,HS25,HSXn,HSXt,MSv1,MSv3,MinS,NOV6,NOVX,NS50," \
+       "$(cut -f1 "$W/ss-profiles.out" | LC_ALL=C sort -u | tr '\n' ',')"
     local bad=0 nprof=0 p
     for p in $(cut -f4,5 "$W/ss-profiles.out" | tr '\t' '\n' | grep -v '^-$' | sort -u); do
 	nprof=$((nprof+1))
 	cmp -s <("$prog" --dumpprofile "$p") "$SRCDIR/seqsim_profiles/$p.txt" || bad=$((bad+1))
     done
     eq "the $nprof embedded profiles are the ones in src/seqsim_profiles" 0 "$bad"
+
+    # --- the systems profiled with seqProf: NOV6, NOVX, AVTI ------------------
+    # -ss X is the same as -1/-2 with its files and its own indel rates; a rate
+    # given on the command line, or --noindel, replaces the system's.
+    local sy len pr1 pr2 rates
+    for sy in NOV6:151:NovaSeq6000L151:6.44e-06,8.5e-06,8.33e-06,1.02e-05 \
+	      NOVX:150:NovaSeqXL150:8.07e-06,8.92e-06,8.91e-06,1.01e-05 \
+	      AVTI:150:AVITIL150:2.47e-06,2.06e-06,2.34e-06,1.77e-06; do
+	IFS=: read -r sy len pr1 rates <<< "$sy"
+	pr2="$SRCDIR/seqsim_profiles/${pr1}R2.txt"; pr1="$SRCDIR/seqsim_profiles/${pr1}R1.txt"
+	local r1 r2 r3 r4
+	IFS=, read -r r1 r2 r3 r4 <<< "$rates"
+	run ss-sys-$sy "$prog" -ss $sy -p -l $len --seed 21 -o "$W/ss_sys_$sy" "$FR"
+	ok "-ss $sy: a paired-end run at ${len}bp completes" "$RC" "$(lasterr ss-sys-$sy)"
+	if grep -q "indel rates of $sy: -ir $r1 -dr $r2 -ir2 $r3 -dr2 $r4" "$W/ss-sys-$sy.err"; then
+	    pass "-ss $sy: the summary gives the system's own indel rates"
+	else
+	    fail "-ss $sy: the summary gives the system's own indel rates" "$(grep indel "$W/ss-sys-$sy.err")"
+	fi
+	"$prog" -q -1 "$pr1" -2 "$pr2" -ir $r1 -dr $r2 -ir2 $r3 -dr2 $r4 -p -l $len --seed 21 -o "$W/ss_sysf_$sy" "$FR" 2>/dev/null
+	eq "-ss $sy gives the reads of its profile files with its indel rates" \
+	   "$(c_md5 "$W/ss_sysf_${sy}1.fq") $(c_md5 "$W/ss_sysf_${sy}2.fq")" "$(c_md5 "$W/ss_sys_${sy}1.fq") $(c_md5 "$W/ss_sys_${sy}2.fq")"
+	"$prog" -q -ss $sy -ir 0.001 -dr2 0 -p -l 100 --seed 22 -o "$W/ss_syso_$sy" "$FR" 2>/dev/null
+	"$prog" -q -1 "$pr1" -2 "$pr2" -ir 0.001 -dr $r2 -ir2 $r3 -dr2 0 -p -l 100 --seed 22 -o "$W/ss_sysof_$sy" "$FR" 2>/dev/null
+	eq "-ss $sy: -ir and -dr2 given replace those two rates only" \
+	   "$(c_md5 "$W/ss_sysof_${sy}1.fq") $(c_md5 "$W/ss_sysof_${sy}2.fq")" "$(c_md5 "$W/ss_syso_${sy}1.fq") $(c_md5 "$W/ss_syso_${sy}2.fq")"
+	"$prog" -q -ss $sy --noindel -l 75 --seed 23 -o "$W/ss_sysn_$sy" "$FR" 2>/dev/null
+	"$prog" -q -1 "$pr1" -ir 0 -dr 0 -ir2 0 -dr2 0 -l 75 --seed 23 -o "$W/ss_sysnf_$sy" "$FR" 2>/dev/null
+	eq "-ss $sy --noindel has no indels, as the files with zero rates" "$(c_md5 "$W/ss_sysnf_$sy.fq")" "$(c_md5 "$W/ss_sysn_$sy.fq")"
+	run ss-sys-long-$sy "$prog" -ss $sy -l $((len+1)) --seed 1 -o "$W/ss_sysl_$sy" "$FR"
+	ne "-ss $sy refuses reads longer than its profile (${len}bp)" 0 "$RC"
+    done
+    run ss-art-rates "$prog" -ss HS25 -p -l 75 --seed 21 -o "$W/ss_artrates" "$FR"
+    if grep -q "indel rates of" "$W/ss-art-rates.err"; then
+	fail "the systems of art_illumina keep its default indel rates (no rates line)"
+    else
+	pass "the systems of art_illumina keep its default indel rates (no rates line)"
+    fi
 
     # --- the build honors the flags of the environment (packaging) ------------
     if command -v make >/dev/null 2>&1 && [ -f "$SRCDIR/Makefile" ]; then
@@ -1825,6 +1863,27 @@ test_gargammel() {
 	    fi
 	done
 	eq "--sim $sm accepts the 11 -ss systems of art_illumina at their longest read length" "11" "$nok${nbad:+ (failed:$nbad)}"
+	# the systems measured with seqProf: seqSim knows them as -ss, art_illumina
+	# gets their profile files and their indel rates
+	nok=0; nbad=""
+	for sy in NOV6:151:NovaSeq6000L151:6.44e-06 NOVX:150:NovaSeqXL150:8.07e-06 AVTI:150:AVITIL150:2.47e-06; do
+	    local len pf ir
+	    IFS=: read -r sy len pf ir <<< "$sy"
+	    if perl "$prog" --mock --sim $sm -ss $sy --comp 0,0,1 -n 100 -l 35 -rl $len \
+		    -o "$W/ssmock" "$IN" >"$W/garg-ssmock.out" 2>"$W/garg-ssmock.err"; then
+		if [ $sm = seqsim ] && grep -q -- "-ss $sy .*-l $len " "$W/garg-ssmock.err" && ! grep -q -- " -ir " "$W/garg-ssmock.err"; then
+		    nok=$((nok+1))
+		elif [ $sm = art ] && grep -q -- "-1 '*$GARGDIR/src/seqsim_profiles/${pf}R1.txt'* -2 '*$GARGDIR/src/seqsim_profiles/${pf}R2.txt'* .*-ir $ir " "$W/garg-ssmock.err" \
+		     && ! grep -q -- " -ss " "$W/garg-ssmock.err"; then
+		    nok=$((nok+1))
+		else
+		    nbad="$nbad $sy"
+		fi
+	    else
+		nbad="$nbad $sy"
+	    fi
+	done
+	eq "--sim $sm accepts NOV6, NOVX and AVTI at their longest read length" "3" "$nok${nbad:+ (failed:$nbad)}"
     done
     if [ -n "$sims" ]; then
 	sm=${sims##* }
@@ -1853,6 +1912,18 @@ test_gargammel() {
 	else
 	    fail "-ss GA1: --sim seqsim and --sim art give the same 44bp reads" "$(lasterr garg-ga1-art)"
 	fi
+	# the systems measured with seqProf reach art_illumina as files and rates
+	for sy in NOV6 NOVX AVTI; do
+	    run garg-$sy-art perl "$prog" --sim art -ss $sy -rl 150 --comp 0,0,1 -n 100 -l 35 --seed 6 -o "$W/${sy}art" "$IN"
+	    run garg-$sy-ss perl "$prog" --sim seqsim -ss $sy -rl 150 --comp 0,0,1 -n 100 -l 35 --seed 6 -o "$W/${sy}ss" "$IN"
+	    if [ -s "$W/${sy}art_s1.fq.gz" ]; then
+		eq "-ss $sy: --sim seqsim and --sim art give the same 150bp reads, indels included" \
+		   "$(gzip -cd "$W/${sy}art_s1.fq.gz" | md5sum) $(gzip -cd "$W/${sy}art_s2.fq.gz" | md5sum)" \
+		   "$(gzip -cd "$W/${sy}ss_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/${sy}ss_s2.fq.gz" 2>/dev/null | md5sum)"
+	    else
+		fail "-ss $sy: --sim seqsim and --sim art give the same 150bp reads, indels included" "$(lasterr garg-$sy-art)"
+	    fi
+	done
     fi
 
     # --- --sim seqsim -----------------------------------------------------
