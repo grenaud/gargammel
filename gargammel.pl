@@ -9,7 +9,7 @@ use List::Util qw(min max);
 use Scalar::Util qw(looks_like_number);
 use Data::Dumper;
 use File::Copy;
-use Time::HiRes qw/ time sleep /; use POSIX (); use File::Temp ();
+use Time::HiRes qw/ time sleep /; use POSIX (); use File::Temp (); use File::Path ();
 
 my $mock =0; my (%fragjobs, %deamjob);   # the commands of the fragSim and deamSim stages, see runFragDeamStages()
 
@@ -470,9 +470,9 @@ sub usage
 	                                \t  art    adptSim, then ART's art_illumina (built with 'make art');
 	                                \t         given the same --seed it writes the same reads as seqsim
 
-	--threads [int]                 \tThreads seqSim uses to compress each output file (seqSim -t,
-	                                \tDefault: ".$threads."); the reads are the same whatever the number.
-	                                \tIgnored with --sim art.
+	--threads [int]                 \tThreads seqSim uses to compress each output file (seqSim -t; not with --sim art).
+	                                \tIt also bounds how many fragSim/deamSim stages run at once: 1 runs them one after the
+	                                \tother, 2 or more each damage stage alongside its fragSim stage. (Default: ".$threads.") The output is the same.
 
 	--seed  [int]                   \tSeed the random number generators so that a run is exactly reproducible.
 	                                \tEach sub-program (fragSim, deamSim, adptSim, art or seqSim) receives its own
@@ -2111,7 +2111,9 @@ print STDERR "Program finished successfully\n";
 #    "gzip -c -d X | gzip": that would recompress the very bytes gzip
 #    compressed into X, with the same gzip at the same level, and gzip stores
 #    neither a file name nor a time stamp when it compresses a pipe, so it
-#    gives back X byte for byte.
+#    gives back X byte for byte.  That is the case when the last fragSim
+#    command of the group truncated X and X is a plain file of its own (see
+#    outputFilesOK()); otherwise the copy runs as before.
 #
 #  * With --threads 2 or more, the damage stage of a group runs alongside its
 #    fragSim stage: tee hands the fragments to deamSim (or, to copy several
@@ -2125,6 +2127,17 @@ print STDERR "Program finished successfully\n";
 #    as needed and printed in the order of the sequential run, and a failing
 #    command is reported by runcmd(), as before, once every command before it
 #    in that order has been reported.
+#
+#    Signals are handled as they were when perl's system() ran the commands
+#    one by one.  system() ignores SIGINT and SIGQUIT while a command runs,
+#    which a key on the terminal sends to the command as well, so the command
+#    dies and its failure is reported: here the commands are in process
+#    groups of their own, which the terminal does not reach, so these two
+#    signals are passed on to them and, if one of them fails, nothing more is
+#    started and the first command that failed is reported, as in the
+#    sequential run.  SIGTERM and SIGHUP end gargammel.pl: here they stop
+#    the commands, remove the temporary directory, and end it by the same
+#    signal, so that its exit status is the same.
 
 # A fragSim command: $prod is fragSim alone, whose output goes through gzip
 # to $out, with $op either ">" or ">>".
@@ -2146,21 +2159,16 @@ sub addDeamJob{
   $deamjob{$grp} = { disp => $disp, exec => $disp, pre => $pre, op => $op, in => $in, out => $out };
 }
 
-# Whether the concurrent run can be used: tee must be able to write to
-# /dev/fd/3 and carry on when that pipe closes (-p), deamSim must be able to
-# read /dev/stdin, every output file must be a plain file that can be
+# Whether the output files of the fragSim and deamSim stages allow the plain
+# copy and the concurrent run: each one must be a plain file that can be
 # written, so that only a failure that cannot be foreseen stops the run
-# halfway, and none of them may be one of the input fasta files.  It leaves
-# $! and $? as they were, as the exit code of a later die depends on them.
-sub concurrentRunOK{
+# halfway, and none of them may be a symbolic link, the same file as another
+# one under another name, or one of the input fasta files.  It leaves $! and
+# $? as they were, as the exit code of a later die depends on them.
+sub outputFilesOK{
   my (@inputs) = @_;
   local $!;
   local $?;
-
-  my @argstorun = ( "bash", "-c", "test -e /dev/stdin && tee -p /dev/fd/3 </dev/null >/dev/null 3>/dev/null 2>/dev/null" );
-  if(system(@argstorun) != 0){
-    return 0;
-  }
 
   my %inputid;
   foreach my $f (@inputs){
@@ -2168,13 +2176,17 @@ sub concurrentRunOK{
     $inputid{ $st[0].":".$st[1] } = 1 if(@st);
   }
 
+  my %nameof;   # file id -> name
   foreach my $g ("e","b","c"){
     foreach my $o ($fragjobs{$g}[0]{out}, $deamjob{$g}{out}){
       return 0 if(-l $o);
       my $existed = (-e $o);
       if($existed){
 	my @st = stat($o);
-	return 0 if( !(-f $o) || !@st || $inputid{ $st[0].":".$st[1] } );
+	return 0 if( !(-f $o) || !@st );
+	my $id = $st[0].":".$st[1];
+	return 0 if( $inputid{$id} || ( (defined $nameof{$id}) && ($nameof{$id} ne $o) ) );
+	$nameof{$id} = $o;
       }
       open(my $fh, ">>", $o) or return 0;
       close($fh);
@@ -2184,6 +2196,15 @@ sub concurrentRunOK{
   return 1;
 }
 
+# Whether tee can write to /dev/fd/3 and carry on when that pipe closes (-p),
+# and deamSim can read /dev/stdin.  It leaves $! and $? as they were.
+sub streamToolsOK{
+  local $!;
+  local $?;
+  my @argstorun = ( "bash", "-c", "test -e /dev/stdin && tee -p /dev/fd/3 </dev/null >/dev/null 3>/dev/null 2>/dev/null" );
+  return (system(@argstorun) == 0) ? 1 : 0;
+}
+
 sub runFragDeamStages{
   # every command, in the order of the sequential run
   my @order = ( @{ $fragjobs{"e"} }, @{ $fragjobs{"c"} }, @{ $fragjobs{"b"} },
@@ -2191,6 +2212,12 @@ sub runFragDeamStages{
   for(my $i=0;$i<=$#order;$i++){
     $order[$i]{idx} = $i;
   }
+
+  my @inputs = (@arrayofFilesbact, @arrayofFilescont, @arrayofFilesendo);
+  foreach my $cellfiles (@arrayOfEndoCellFasta){
+    push(@inputs, @{ $cellfiles }) if(defined $cellfiles);
+  }
+  my $filesok = ($mock != 1) && outputFilesOK(@inputs);
 
   # Every gzip warns when GZIP is set in the environment: then a copy keeps
   # its two gzip runs, so as to give the same messages.
@@ -2204,8 +2231,9 @@ sub runFragDeamStages{
     next if( !(defined $d->{pre}) && !$copyok );
 
     # The .fa.gz is a single gzip member when the last command that wrote
-    # it truncated it.
-    if( !(defined $d->{pre}) && ($f[-1]{op} eq ">") ){
+    # it truncated it, and it is still that when the copy reads it as long
+    # as no other command writes to it under another name.
+    if( !(defined $d->{pre}) && ($f[-1]{op} eq ">") && $filesok ){
       $d->{exec} = "cat ".shq($d->{in})." ".$d->{op}." ".shq($d->{out});
     }
 
@@ -2234,13 +2262,8 @@ sub runFragDeamStages{
     }
   }
 
-  my @inputs = (@arrayofFilesbact, @arrayofFilescont, @arrayofFilesendo);
-  foreach my $cellfiles (@arrayOfEndoCellFasta){
-    push(@inputs, @{ $cellfiles }) if(defined $cellfiles);
-  }
-
   my $errdir;
-  if( ($mock != 1) && ($threads >= 2) && %stream && concurrentRunOK(@inputs) ){
+  if( $filesok && ($threads >= 2) && %stream && streamToolsOK() ){
     local $!;
     $errdir = eval { File::Temp::tempdir("gargammel_XXXXXX", TMPDIR => 1, CLEANUP => 1) };
   }
@@ -2253,22 +2276,73 @@ sub runFragDeamStages{
     return;
   }
 
-  my $errno = $!+0;
+  my $errno  = $!+0;
+  my $parent = $$;
 
-  my %running;     # pid -> command
-  my $cursor = 0;  # the first command whose messages are not all printed
-  my $failed;      # the first command, in the sequential order, that failed
+  my %running;      # pid -> command
+  my $cursor = 0;   # the first command whose messages are not all printed
+  my $failed;       # the first command, in the sequential order, that failed
+  my $interrupted;  # SIGINT or SIGQUIT was passed on to the running commands
+  my $abandon;      # ... and made one fail: nothing more is started
+
+  my %signum = ( INT  => POSIX::SIGINT(),  QUIT => POSIX::SIGQUIT(),
+		 TERM => POSIX::SIGTERM(), HUP  => POSIX::SIGHUP() );
+  my $sigset = POSIX::SigSet->new(values %signum);
+
+  # sends $sig to every running command: its pipeline, in its process
+  # group, or the command itself if it has not made that group yet
+  my $signalall = sub {
+    my ($sig) = @_;
+    foreach my $pid (keys %running){
+      kill($sig, -$pid) or kill($sig, $pid);
+    }
+  };
 
   my $killall = sub {
     my ($sig) = @_;
-    foreach my $pid (keys %running){
-      kill($sig, -$pid);   # the pipeline, in its process group
-      kill($sig, $pid);    # in case it has not made that group yet
-    }
+    $signalall->($sig);
     foreach my $pid (keys %running){
       waitpid($pid, 0);
+      # the programs of the pipeline can outlive its shell for a moment, and
+      # hold their messages file open
+      for(my $t=0; ($t < 500) && kill(0, -$pid); $t++){
+	sleep(0.01);
+      }
     }
     %running = ();
+  };
+
+  # closes the messages files and removes the temporary directory (a file
+  # still open on NFS would keep it from being removed)
+  my $cleanup = sub {
+    local $!;
+    local $?;
+    foreach my $j (@order){
+      close(delete $j->{errfh}) if(defined $j->{errfh});
+    }
+    for(my $t=0; ($t < 20) && (-d $errdir); $t++){
+      sleep(0.1) if($t > 0);
+      File::Path::remove_tree($errdir, { error => \my $rmerr });
+    }
+  };
+
+  my %oldsig;
+  my $restoresig = sub {
+    foreach my $sig (keys %oldsig){
+      $SIG{$sig} = (defined $oldsig{$sig}) ? $oldsig{$sig} : 'DEFAULT';
+    }
+    %oldsig = ();
+  };
+
+  # stops everything and dies with $msg, with $! as it is
+  my $fail = sub {
+    my ($msg) = @_;
+    my $e = $!+0;
+    $killall->("TERM");
+    $cleanup->();
+    $restoresig->();
+    $! = $e;
+    die $msg;
   };
 
   my $reap = sub {
@@ -2296,7 +2370,11 @@ sub runFragDeamStages{
   my $pump = sub {
     while($cursor <= $#order){
       my $j = $order[$cursor];
-      last if(!$j->{started});
+      if(!$j->{started}){
+	last if(!$abandon);
+	$cursor++;   # it will not run
+	next;
+      }
       if(!$j->{shown}){
 	print STDERR "running cmd ". $j->{disp}."\n";
 	$j->{shown} = 1;
@@ -2304,7 +2382,7 @@ sub runFragDeamStages{
       $copyerr->($j);
       last if(!$j->{done});
       $copyerr->($j);
-      close($j->{errfh});
+      close(delete $j->{errfh});
       if($j->{status} != 0){
 	$killall->("TERM");
 	# The sequential run stops here: remove the files that only the
@@ -2318,6 +2396,8 @@ sub runFragDeamStages{
 	  local $!;
 	  unlink($o);
 	}
+	$cleanup->();
+	$restoresig->();
 	$! = $errno;
 	runcmd($j->{disp}, undef, $j->{status});
       }
@@ -2328,16 +2408,34 @@ sub runFragDeamStages{
   my $spawn = sub {
     my ($j, $cmd, $stdin, $fd3) = @_;
     my $errfile = $errdir."/".$j->{idx};
-    open(my $ew, ">", $errfile) or die "Cannot write to ".$errfile.": $!\n";
-    open(my $er, "<", $errfile) or die "Cannot read ".$errfile.": $!\n";
+    open(my $ew, ">", $errfile) or $fail->("Cannot write to ".$errfile.": $!\n");
+    my $er;
+    if(!open($er, "<", $errfile)){
+      my $e = $!+0;
+      close($ew);
+      $! = $e;
+      $fail->("Cannot read ".$errfile.": $!\n");
+    }
+    # no signal handler may run in the child, nor in the parent before it
+    # knows the child
+    my $oldmask = POSIX::SigSet->new();
+    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $sigset, $oldmask);
     my $pid = fork();
-    die "Cannot fork: $!\n" if(!(defined $pid));
+    if(!(defined $pid)){
+      my $e = $!+0;
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $oldmask);
+      close($ew);
+      close($er);
+      $! = $e;
+      $fail->("Cannot fork: $!\n");
+    }
     if($pid == 0){
-      foreach my $sig ("INT","TERM","HUP","CHLD"){
+      foreach my $sig ("INT","QUIT","TERM","HUP","CHLD"){
 	$SIG{$sig} = 'DEFAULT' if(ref($SIG{$sig}));
       }
       # its own process group, so that the whole pipeline can be stopped
       setpgrp(0, 0);
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $oldmask);
       # dup() gives descriptors that stay open across exec
       my @dups = ( [ POSIX::dup(fileno($ew)), 2 ] );
       push(@dups, [ POSIX::dup(fileno($stdin)), 0 ]) if(defined $stdin);
@@ -2355,6 +2453,7 @@ sub runFragDeamStages{
     $j->{errfh}   = $er;
     $j->{started} = 1;
     $running{$pid} = $j;
+    POSIX::sigprocmask(POSIX::SIG_SETMASK(), $oldmask);
   };
 
   my $waitfor = sub {
@@ -2368,17 +2467,52 @@ sub runFragDeamStages{
   };
 
   # A command runs only if no command before it in the sequential order has
-  # failed, as the sequential run stops there.
+  # failed, as the sequential run stops there.  After SIGINT or SIGQUIT, it
+  # waits for the running commands: if one failed, nothing more runs.
+  my $drain = sub {
+    return if(!$interrupted);
+    while(%running){
+      $reap->();
+      $pump->();
+      sleep(0.05) if(%running);
+    }
+    $interrupted = 0;
+    $abandon = 1 if(defined $failed);
+  };
   my $mayrun = sub {
     my ($j) = @_;
+    $drain->();
+    return 0 if($abandon);
     return ( !(defined $failed) || ($j->{idx} < $failed) );
   };
 
-  my %oldsig;
-  foreach my $sig ("INT","TERM","HUP"){
+  # SIGINT and SIGQUIT go to the commands; SIGTERM and SIGHUP stop them, and
+  # then this process, by the same signal.
+  my $passon = sub {
+    my ($sig) = @_;
+    return if($$ != $parent);
+    $interrupted = 1;
+    $signalall->($sig);
+  };
+  my $stop = sub {
+    my ($sig) = @_;
+    return if($$ != $parent);
+    $killall->($sig);
+    $cleanup->();
+    $restoresig->();
+    $SIG{$sig} = 'DEFAULT';
+    POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new($signum{$sig}));
+    kill($sig, $$);
+    POSIX::_exit(128 + $signum{$sig});
+  };
+  foreach my $sig ("INT","QUIT","TERM","HUP"){
     next if( (defined $SIG{$sig}) && ($SIG{$sig} eq 'IGNORE') );
     $oldsig{$sig} = $SIG{$sig};
-    $SIG{$sig} = sub { $killall->($sig); die "Interrupted by SIG".$sig."\n"; };
+    if( ($sig eq "INT") || ($sig eq "QUIT") ){
+      $SIG{$sig} = sub { $passon->($sig); };
+    }else{
+      $SIG{$sig} = sub { $stop->($sig); };
+    }
   }
   $oldsig{"CHLD"} = $SIG{"CHLD"};
   $SIG{"CHLD"} = sub { };
@@ -2389,11 +2523,11 @@ sub runFragDeamStages{
     if($stream{$g}){
       my ($r, $w);
       if($mayrun->($d)){
-	pipe($r, $w) or die "Cannot create a pipe: $!\n";
+	pipe($r, $w) or $fail->("Cannot create a pipe: $!\n");
 	$spawn->($d, $d->{sexec}, $r, undef);
 	close($r);
       }else{
-	open($w, ">", "/dev/null") or die "Cannot open /dev/null: $!\n";
+	open($w, ">", "/dev/null") or $fail->("Cannot open /dev/null: $!\n");
       }
       foreach my $j (@f){
 	next if(!$mayrun->($j));
@@ -2411,11 +2545,11 @@ sub runFragDeamStages{
     }
   }
   # everything has run: print what is left, and report a failure
+  $drain->();
   $pump->();
 
-  foreach my $sig (keys %oldsig){
-    $SIG{$sig} = (defined $oldsig{$sig}) ? $oldsig{$sig} : 'DEFAULT';
-  }
+  $cleanup->();
+  $restoresig->();
   $! = $errno;
   $? = 0;
 }

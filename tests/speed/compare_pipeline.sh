@@ -288,8 +288,10 @@ same_runs() {
 #   SETUP: "" (empty output directory), "prefill" (stale files of the same
 #   names in it), "rofile" (a read-only stale .e.fa.gz), "nodir" (-o into a
 #   directory that does not exist), "fail:SUFFIX" (gzip fails when it
-#   writes to the output file whose name ends with SUFFIX).  Every run is
-#   seeded.  The output prefix is OUTDIR/sim unless ARGS has its own -o
+#   writes to the output file whose name ends with SUFFIX), "devnull:SUFFIX"
+#   (that output file is a symbolic link to /dev/null), "hardlink:S1:S2"
+#   (the output files ending with S1 and S2 are one file, stale).  Every run
+#   is seeded.  The output prefix is OUTDIR/sim unless ARGS has its own -o
 #   with the word OUTDIR in it.
 case_() {
     local name=$1 data=$2 setup=$3; shift 3
@@ -320,6 +322,11 @@ case_() {
 		    echo "stale" > "$prefix.e.fa.gz"; chmod a-w "$prefix.e.fa.gz";;
 		nodir)
 		    prefix="$dir/nosuchdir/sim";;
+		devnull:*)
+		    ln -s /dev/null "$prefix${setup#devnull:}";;
+		hardlink:*)
+		    local s12=${setup#hardlink:}
+		    echo "stale" > "$prefix${s12%%:*}"; ln "$prefix${s12%%:*}" "$prefix${s12#*:}";;
 	    esac
 	    local FAIL=""
 	    case "$setup" in fail:*) FAIL=${setup#fail:};; esac
@@ -425,6 +432,11 @@ case_ deamsim_fails_c      DA "" --comp 0.2,0.2,0.6 -n 2000 -l 40 -mapdamagec "$
 case_ quoted_names         "D Q" "" --comp 0.2,0.2,0.6 -n 2000 -l 40 $DMG -o "OUTDIR/it's a run"
 case_ stale_outputs        DA prefill --comp 0.2,0.2,0.6 -n 2000 -l 40 $DMG
 case_ stale_outputs_se     DA prefill --comp 0.2,0.2,0.6 -n 2000 -l 40 -se
+case_ devnull_e_nodmg      DA devnull:.e.fa.gz --comp 0.2,0.2,0.6 -n 2000 -l 40
+case_ devnull_e_nodmg_t1   DA devnull:.e.fa.gz --threads 1 --comp 0.2,0.2,0.6 -n 2000 -l 40
+case_ devnull_d_damage     DA devnull:_d.fa.gz --comp 0.2,0.2,0.6 -n 2000 -l 40 $DMG
+case_ hardlink_e_b_nodmg   DA hardlink:.e.fa.gz:.b.fa.gz --comp 0.2,0.2,0.6 -n 2000 -l 40
+case_ hardlink_e_b_nodmg_t1 DA hardlink:.e.fa.gz:.b.fa.gz --threads 1 --comp 0.2,0.2,0.6 -n 2000 -l 40
 case_ mock                 DA "" --mock --comp 0.1,0.05,0.85 -n 5000 -f "$SIZEFREQ" $DMG
 case_ mock_cells           DMD "" --mock --comp 0.1,0.1,0.8 -n 3000 -l 40
 
