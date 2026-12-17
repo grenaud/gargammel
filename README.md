@@ -521,14 +521,24 @@ with `--seed` gives the same reads with either choice.
 
 `--threads N` (default 2) is handed to seqSim as `-t N`, the number of
 threads compressing each output file; the reads are the same whatever the
-number. art_illumina compresses on one thread, so `--threads` is ignored with
-`--sim art`.
+number. art_illumina compresses on one thread, so with `--sim art` this part
+of `--threads` does not apply. `--threads` also bounds how many fragSim and
+deamSim stages gargammel.pl runs at once, with or without `--sim art` (see
+below).
 
 The default of 2 means up to two compression threads for each output file, so
 four for a paired-end run, on top of the simulation itself. If you start several
 gargammel.pl runs on one machine, or inside one Slurm allocation, set `--threads`
 to the share each run gets (for example `--threads 1`, or the value of
 `--cpus-per-task` divided by the number of runs).
+
+With `--threads` 2 or more, gargammel.pl runs the damage stage of each
+source (deamSim, or the copy of the fragments when there is no damage)
+alongside its fragSim stage instead of after it, so that the two gzip passes
+over the fragments, which take most of the time before the sequencing, run at
+the same time: up to four programs at once (fragSim, deamSim and two gzip),
+one source at a time. `--threads 1` runs them one after the other. Every file
+is the same either way, byte for byte.
 
 On its own, the one-line pipeline above becomes:
 
