@@ -253,14 +253,19 @@ private:
             const char* m = gzerror(gz, &errnum);
             fatal("cannot read input "+name+": "+(m ? m : "unknown error"));
         }
-        if(n == 0){
-            // zlib ends a gzip stream cut short like a complete one, but
-            // leaves Z_BUF_ERROR ("unexpected end of file") behind
+        // zlib ends a gzip stream cut short like a complete one, but leaves
+        // Z_BUF_ERROR ("unexpected end of file") behind. Look after every read:
+        // zlib 1.3.2 sets it on the read that returns the last bytes and clears
+        // it again before the next call, so a check made only when gzread
+        // returns 0 misses it.
+        {
             int errnum = Z_OK;
             const char* m = gzerror(gz, &errnum);
             if(errnum != Z_OK)
                 fatal("the input "+name+" is truncated or corrupt ("+(m ? m : "gzip error")+
                       "): it ends in the middle of a gzip stream");
+        }
+        if(n == 0){
             eof = true; bpos = blen = 0; return false;
         }
         blen = (size_t)n; bpos = 0;
@@ -635,8 +640,15 @@ static string read_whole_file(const string& spec){
     string out;
     vector<char> b(1<<16);
     int n;
-    while((n = gzread(f, &b[0], (unsigned)b.size())) > 0) out.append(&b[0], n);
-    if(n < 0) fatal("cannot read the quality profile "+spec);
+    for(;;){
+        n = gzread(f, &b[0], (unsigned)b.size());
+        if(n < 0) fatal("cannot read the quality profile "+spec);
+        int errnum = Z_OK;  // checked after every read, as in the input reader (zlib 1.3.2 clears it)
+        gzerror(f, &errnum);
+        if(errnum != Z_OK) fatal("the quality profile "+spec+" is truncated or corrupt");
+        if(n == 0) break;
+        out.append(&b[0], n);
+    }
     gzclose(f);
     return out;
 }

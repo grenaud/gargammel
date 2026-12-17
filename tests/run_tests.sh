@@ -1878,7 +1878,7 @@ test_gargammel() {
     # same seed, same commands and same reads.
     local IN2="$W/inputfolder2" f
     mkdir -p "$IN2/endo" "$IN2/cont" "$IN2/bact"
-    for f in bact/list bact/bact.1.fa cont/cont.2.fa cont/cont.1.fa endo/endo.2.fa endo/endo.1.fa; do
+    for f in bact/list bact/bact.1.fa bact/bact.1.fa.fai cont/cont.2.fa cont/cont.2.fa.fai cont/cont.1.fa cont/cont.1.fa.fai endo/endo.2.fa endo/endo.2.fa.fai endo/endo.1.fa endo/endo.1.fa.fai; do
 	cp "$IN/$f" "$IN2/$f"
     done
     local ORDARGS="--comp 0.2,0.3,0.5 -n 3000 -l 35 -damage 0.03,0.4,0.01,0.3 -rl 40 --seed 31337"
