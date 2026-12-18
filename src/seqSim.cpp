@@ -609,6 +609,7 @@ static const BuiltIn BUILTINS[] = {
     { "NOV6", "NovaSeq 6000",          151, "NovaSeq6000L151R1",     "NovaSeq6000L151R2" },
     { "NOVX", "NovaSeq X",             150, "NovaSeqXL150R1",        "NovaSeqXL150R2" },
     { "AVTI", "Element AVITI",         150, "AVITIL150R1",           "AVITIL150R2" },
+    { "BGI5", "BGISEQ-500",            100, "BGISEQ500L100R1",       "BGISEQ500L100R2" },
 };
 static const int NBUILTINS = sizeof(BUILTINS)/sizeof(BUILTINS[0]);
 
@@ -622,6 +623,7 @@ static const SystemIndels SYSTEM_INDELS[] = {
     { "NOV6", 6.44e-06, 8.5e-06,  8.33e-06, 1.02e-05 },
     { "NOVX", 8.07e-06, 8.92e-06, 8.91e-06, 1.01e-05 },
     { "AVTI", 2.47e-06, 2.06e-06, 2.34e-06, 1.77e-06 },
+    { "BGI5", 5.43e-06, 3.54e-06, 3.66e-06, 4.47e-06 },
 };
 static const int NSYSTEM_INDELS = sizeof(SYSTEM_INDELS)/sizeof(SYSTEM_INDELS[0]);
 
@@ -1022,7 +1024,7 @@ static void usage(ostream& os){
 "                       Measured on Genome in a Bottle HG002 with seqProf (not from ART),\n"
 "                       with their own default indel rates (see -ir):\n"
 "                         NOV6 NovaSeq 6000 (151bp)              NOVX NovaSeq X (150bp)\n"
-"                         AVTI Element AVITI (150bp)\n"
+"                         AVTI Element AVITI (150bp)             BGI5 BGISEQ-500 (100bp)\n"
 "    -1 [file]          First-read quality profile, in ART's format (overrides -ss)\n"
 "    -2 [file]          Second-read quality profile (required with -1 and -p)\n"
 "    -qs [n]            Shift every first-read quality score by n (art_illumina -qs)\n"
@@ -1032,10 +1034,11 @@ static void usage(ostream& os){
 "    -dr [rate]         First-read deletion rate   (default: 0.00011)\n"
 "    -ir2 [rate]        Second-read insertion rate (default: 0.00015)\n"
 "    -dr2 [rate]        Second-read deletion rate  (default: 0.00023)\n"
-"                       These four defaults are art_illumina's.  With -ss NOV6, NOVX or AVTI\n"
+"                       These four defaults are art_illumina's.  With -ss NOV6, NOVX, AVTI or BGI5\n"
 "                       the defaults are instead the rates measured for that system\n"
 "                       (NOV6: 6.44e-6 8.5e-6 8.33e-6 1.02e-5; NOVX: 8.07e-6 8.92e-6 8.91e-6 1.01e-5;\n"
-"                       AVTI: 2.47e-6 2.06e-6 2.34e-6 1.77e-6, in the order -ir -dr -ir2 -dr2)\n"
+"                       AVTI: 2.47e-6 2.06e-6 2.34e-6 1.77e-6; BGI5: 5.43e-6 3.54e-6 3.66e-6 4.47e-6,\n"
+"                       in the order -ir -dr -ir2 -dr2)\n"
 "    --noindel          No insertions or deletions (same as -ir 0 -dr 0 -ir2 0 -dr2 0)\n"
 "    -k [n]             Maximum number of insertions, and of deletions, per read\n"
 "    -nf [n]            Drop reads whose template has >= n Ns, 0 to keep them (default: 1)\n"
