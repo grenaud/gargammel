@@ -500,6 +500,7 @@ sub usage
 \t\t\t\t\t\t   NOVX - NovaSeq X           (150bp)
 \t\t\t\t\t\t   AVTI - Element AVITI       (150bp)
 \t\t\t\t\t\t   BGI5 - BGISEQ-500          (100bp)
+\t\t\t\t\t\t   G400 - DNBSEQ-G400         (150bp)
 \t\t\t\t\t\t   If -rl is not given and the default read length is longer
 \t\t\t\t\t\t   than the system allows, the longest it allows is used.
 
@@ -690,17 +691,19 @@ if(index($adapterR, "N") != -1) {
 my %ssmaxlen = ( "GA1"  =>  44, "GA2"  =>  75, "HS10" => 100, "HS20" => 100,
                  "HS25" => 150, "HSXn" => 150, "HSXt" => 150, "MinS" =>  50,
                  "MSv1" => 250, "MSv3" => 250, "NS50" =>  75,
-                 "NOV6" => 151, "NOVX" => 150, "AVTI" => 150, "BGI5" => 100 );
+                 "NOV6" => 151, "NOVX" => 150, "AVTI" => 150, "BGI5" => 100,
+                 "G400" => 150 );
 # The systems whose profiles were measured with seqProf on Genome in a Bottle
 # data (src/seqsim_profiles/README.md) rather than taken from ART: their profile
 # files, and the indel rates (-ir -dr -ir2 -dr2) measured in the same data.
 # seqSim has them built in (-ss); art_illumina does not know them, so with
 # --sim art they are handed to it as -1/-2 files and explicit rates, which
 # gives the same reads as seqSim -ss for the same seed.
-my %seqprofsys = ( "NOV6" => [ "NovaSeq6000L151R1", "NovaSeq6000L151R2", "6.44e-06", "8.5e-06",  "8.33e-06", "1.02e-05" ],
-                   "NOVX" => [ "NovaSeqXL150R1",    "NovaSeqXL150R2",    "8.07e-06", "8.92e-06", "8.91e-06", "1.01e-05" ],
-                   "AVTI" => [ "AVITIL150R1",       "AVITIL150R2",       "2.47e-06", "2.06e-06", "2.34e-06", "1.77e-06" ],
-                   "BGI5" => [ "BGISEQ500L100R1",   "BGISEQ500L100R2",   "5.43e-06", "3.54e-06", "3.66e-06", "4.47e-06" ] );
+my %seqprofsys = ( "NOV6" => [ "NovaSeq6000L151R1", "NovaSeq6000L151R2", "6.25e-06", "7.88e-06", "8.04e-06", "9.87e-06" ],
+                   "NOVX" => [ "NovaSeqXL150R1",    "NovaSeqXL150R2",    "8.16e-06", "8.82e-06", "9.25e-06", "1.03e-05" ],
+                   "AVTI" => [ "AVITIL150R1",       "AVITIL150R2",       "2.39e-06", "2.02e-06", "2.31e-06", "1.77e-06" ],
+                   "BGI5" => [ "BGISEQ500L100R1",   "BGISEQ500L100R2",   "6.37e-06", "3.71e-06", "4.32e-06", "4.76e-06" ],
+                   "G400" => [ "DNBSEQG400L150R1",  "DNBSEQG400L150R2",  "1.73e-05", "2.61e-05", "2.48e-05", "3.3e-05"  ] );
 if( defined $profileprefix ){
   @profilefiles = ($profileprefix."R1.txt");
   push(@profilefiles, $profileprefix."R2.txt") if(!$se);
