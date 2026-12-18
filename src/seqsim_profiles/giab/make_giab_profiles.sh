@@ -1,27 +1,30 @@
 #!/bin/bash
 #
-# How the NOV6 (NovaSeq 6000), NOVX (NovaSeq X), AVTI (Element AVITI) and
-# BGI5 (BGISEQ-500) profiles of seqSim were made: seqProf on reads of the
-# Genome in a Bottle sample HG002 (NA24385), over the regions of chr20 where
-# the GIAB v5.0q benchmark says HG002 is homozygous for the reference (GRCh38;
-# GRCh37 for the BGISEQ-500, whose reads were aligned to hs37d5).
+# How the NOV6 (NovaSeq 6000), NOVX (NovaSeq X), AVTI (Element AVITI), BGI5
+# (BGISEQ-500) and G400 (DNBSEQ-G400) profiles of seqSim were made: seqProf on
+# reads of the Genome in a Bottle sample HG002 (NA24385), over the regions of
+# chr20 where the GIAB v5.0q benchmark says HG002 is homozygous for the
+# reference (GRCh38; GRCh37 for the BGISEQ-500, whose reads were aligned to
+# hs37d5).  Every base of every read is counted: soft clips become ungapped
+# matches (unclip.py) and seqProf keeps reads with many mismatches (--max-mm 1).
 #
 # This is a record of the commands rather than a polished tool.  It downloads
-# about 4 GB of BAM slices (NOV6, AVTI) and 44 GB of FASTQ (NOVX), and the
-# NovaSeq X reads must be aligned, which takes a few hours on 4 threads.
-# The BGISEQ-500 lane is 106 GB of FASTQ and was aligned whole (by the
-# PrimateProteins project); a bait as for the NovaSeq X would do as well.
+# about 4 GB of BAM slices (NOV6, AVTI) and about 44 GB (NOVX), 113 GB (BGI5)
+# and 25 GB (G400) of FASTQ; the baited FASTQ reads and the selected chr20
+# pairs are aligned with bwa mem, a few hours each on 4 threads.
 #
-# Needs: samtools (with network support), bwa, BBMap's bbduk.sh, fastp, python3,
-# curl, and seqProf and makeTrustedBed.py from this repository.
+# Needs: samtools (with network support), bwa 0.7.17, BBMap's bbduk.sh,
+# python3, curl, and seqProf, makeTrustedBed.py, pairsel.py and unclip.py from
+# this repository.
 #
 #   bash src/seqsim_profiles/giab/make_giab_profiles.sh [work dir]
 #
 set -euo pipefail
 SRC=$(cd "$(dirname "$0")/../.." && pwd)        # src/ of this repository
+GIABDIR=$SRC/seqsim_profiles/giab
 W=${1:-giab_profiles}
 THREADS=${THREADS:-4}
-mkdir -p "$W"/{ref,giab,bams,fastq,prof}
+mkdir -p "$W"/{ref,giab,bams,fastq,prof,tmp}
 cd "$W"
 
 GIAB=https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab
@@ -29,10 +32,12 @@ NOV6_BAM=https://storage.googleapis.com/deepvariant/case-study-testdata/HG002.no
 AVTI_BAM=$GIAB/data/AshkenazimTrio/HG002_NA24385_son/Element_AVITI_20240920/HG002_Element-StdInsert_80x_GRCh38-GIABv3.bam
 NOVX_FQ=https://storage.googleapis.com/brain-genomics-public/research/sequencing/fastq/novaseqx/HG002.novaseqX.30x
 BGI5_FQ=$GIAB/data/AshkenazimTrio/HG002_NA24385_son/BGISEQ500/BGISEQ500_PCRfree_NA24385_CL100076190_L01_read
+G400_FQ=$GIAB/data/AshkenazimTrio/HG002_NA24385_son/NIST_BGIseq_2x150bp_100x/reads
+G400_LIBS="211109_M024_V350038332_L01_HUMuarfR092940-606 211109_M024_V350038332_L03_HUMuarfR092940-607"
 
-# References: each BAM is profiled against the reference it was aligned to.
+# References: every selected pair is realigned to GRCh38-GIABv3 (hs37d5 for the
+# BGISEQ-500, see below).
 [ -s ref/GRCh38_GIABv3.fa ] || { curl -sSf $GIAB/release/references/GRCh38/GRCh38_GIABv3_no_alt_analysis_set_maskedGRC_decoys_MAP2K3_KMT2C_KCNJ18.fasta.gz | gzip -cd > ref/GRCh38_GIABv3.fa; samtools faidx ref/GRCh38_GIABv3.fa; }
-[ -s ref/GRCh38_no_alt.fa ]  || { curl -sSf https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/GCA_000001405.15_GRCh38_no_alt_analysis_set.fna.gz | gzip -cd > ref/GRCh38_no_alt.fa; samtools faidx ref/GRCh38_no_alt.fa; }
 
 # GIAB v5.0q HG002 benchmark (small variants and SVs).
 V5=$GIAB/release/AshkenazimTrio/HG002_NA24385_son/v5.0q
@@ -51,44 +56,59 @@ python3 "$SRC/makeTrustedBed.py" --contigs chr20 \
     --exclude-vcf giab/HG002_GRCh38_v5.0q_stvar.vcf.gz \
     --genome ref/GRCh38_GIABv3.fa.fai --pad 10 --min-len 50 -o trusted_chr20.bed
 
-# NovaSeq 6000 and AVITI: the BAMs are indexed, so only chr20 is downloaded.
-[ -s bams/NOV6.chr20.bam ] || samtools view -@$((THREADS-1)) -b -o bams/NOV6.chr20.bam "$NOV6_BAM" chr20
-[ -s bams/AVTI.chr20.bam ] || samtools view -@$((THREADS-1)) -b -o bams/AVTI.chr20.bam "$AVTI_BAM" chr20
+# Download with resume: GIAB's server drops long transfers (curl error 18).
+fetch(){ # fetch URL FILE
+  local n=0
+  until curl -sSf --retry 5 -C - -o "$2" "$1"; do
+    n=$((n+1)); [ $n -lt 200 ] || { echo "giving up on $1" >&2; exit 1; }; sleep 10
+  done
+}
 
-# NovaSeq X: FASTQ only.  Keep the pairs sharing a 31-mer with the parts of
-# chr20 outside repeats (uppercase in UCSC's soft-masked hg38), and align
-# those to the whole genome so that their mapping qualities mean what they
-# would in a whole-genome alignment.  (For the shipped profile the bait also
-# held the primate-conserved exons, +-300 bp, so that the same alignment served
-# the validation in the README; this can only add reads that align to them.)
-if [ ! -s bams/NOVX.chr20.bam ]; then
-  for r in R1 R2; do [ -s fastq/NOVX.$r.fastq.gz ] || curl -sSf -o fastq/NOVX.$r.fastq.gz $NOVX_FQ.$r.fastq.gz; done
-  curl -sSf https://hgdownload.soe.ucsc.edu/goldenPath/hg38/chromosomes/chr20.fa.gz | gzip -cd \
-    | python3 -c 'import sys,re
+# NovaSeq 6000 and AVITI: the BAMs are indexed, so only chr20 is downloaded.
+[ -s bams/NOV6.chr20.bam ] || { samtools view -@$((THREADS-1)) -b -o bams/NOV6.chr20.bam "$NOV6_BAM" chr20; samtools index bams/NOV6.chr20.bam; }
+[ -s bams/AVTI.chr20.bam ] || { samtools view -@$((THREADS-1)) -b -o bams/AVTI.chr20.bam "$AVTI_BAM" chr20; samtools index bams/AVTI.chr20.bam; }
+
+# The FASTQ runs: keep the pairs sharing a 31-mer with the parts of chr20
+# outside repeats (uppercase in UCSC's soft-masked hg38), and align those to the
+# whole genome so that their mapping qualities mean what they would in a
+# whole-genome alignment.  (For the shipped profiles the bait also held the
+# primate-conserved exons, +-300 bp, so that the same alignment served the
+# validation in the README; this can only add reads that align to them.)
+[ -s bait_chr20.fa ] || curl -sSf https://hgdownload.soe.ucsc.edu/goldenPath/hg38/chromosomes/chr20.fa.gz | gzip -cd \
+  | python3 -c 'import sys,re
 s="".join(l.strip() for l in sys.stdin if not l.startswith(">"))
 for m in re.finditer(r"[ACGT]{50,}",s): print(">chr20_%d\n%s"%(m.start(),m.group()))' > bait_chr20.fa
-  bbduk.sh -Xmx40g t=$THREADS k=31 ref=bait_chr20.fa in1=fastq/NOVX.R1.fastq.gz in2=fastq/NOVX.R2.fastq.gz \
-      outm1=fastq/NOVX.bait.R1.fq.gz outm2=fastq/NOVX.bait.R2.fq.gz
-  [ -s ref/GRCh38_GIABv3.fa.sa ] || bwa index ref/GRCh38_GIABv3.fa
-  bwa mem -t $THREADS -R '@RG\tID:NOVX\tSM:HG002\tPL:ILLUMINA' ref/GRCh38_GIABv3.fa fastq/NOVX.bait.R1.fq.gz fastq/NOVX.bait.R2.fq.gz \
-    | samtools sort -@$((THREADS-1)) -o bams/NOVX.sorted.bam -
-  # mark duplicates (the NovaSeq 6000 BAM comes duplicate-marked; seqProf skips flag 0x400)
-  samtools collate -@$((THREADS-1)) -O -u bams/NOVX.sorted.bam bams/NOVX.collate \
-    | samtools fixmate -@$((THREADS-1)) -m -u - - \
-    | samtools sort -@$((THREADS-1)) -u - \
-    | samtools markdup -@$((THREADS-1)) - bams/NOVX.all.bam
-  samtools index bams/NOVX.all.bam
-  samtools view -b -o bams/NOVX.chr20.bam bams/NOVX.all.bam chr20
+bait_align(){ # bait_align SYS REF R1.fq.gz R2.fq.gz: baited pairs, bwa mem, sorted BAM
+  local S=$1 REF=$2
+  if [ ! -s bams/$S.bait.bam.bai ]; then
+    bbduk.sh -Xmx40g t=$THREADS k=31 ref=bait_chr20.fa in1=$3 in2=$4 \
+        outm1=fastq/$S.bait.R1.fq.gz outm2=fastq/$S.bait.R2.fq.gz
+    [ -s $REF.sa ] || bwa index $REF
+    bwa mem -t $THREADS $REF fastq/$S.bait.R1.fq.gz fastq/$S.bait.R2.fq.gz \
+      | samtools sort -@$((THREADS-1)) -o bams/$S.bait.bam -
+    samtools index bams/$S.bait.bam
+  fi
+}
+for r in R1 R2; do [ -s fastq/NOVX.$r.fastq.gz ] || fetch $NOVX_FQ.$r.fastq.gz fastq/NOVX.$r.fastq.gz; done
+bait_align NOVX ref/GRCh38_GIABv3.fa fastq/NOVX.R1.fastq.gz fastq/NOVX.R2.fastq.gz
+
+# DNBSEQ-G400: two library-lane pairs of the run, raw base calls (GIAB's BAM of
+# this run has recalibrated qualities, so it is not used).
+for L in $G400_LIBS; do for r in 1 2; do
+  [ -s fastq/${L}_$r.fq.gz ] || fetch $G400_FQ/${L}_$r.fq.gz fastq/${L}_$r.fq.gz
+done; done
+if [ ! -s fastq/G400.R2.fq.gz ]; then
+  for r in 1 2; do for L in $G400_LIBS; do cat fastq/${L}_$r.fq.gz; done > fastq/G400.R$r.fq.gz; done
 fi
+bait_align G400 ref/GRCh38_GIABv3.fa fastq/G400.R1.fq.gz fastq/G400.R2.fq.gz
 
 # BGISEQ-500: 2x100, aligned to hs37d5 (GRCh37), so the trusted regions are
 # made again from the GRCh37 benchmark (55.8 Mb; for the shipped profile the
 # conserved exons of chromosome 20, in GRCh37 coordinates, were also left out
-# with --exclude, as for the others, which removes 31 kb).  Its reads were
-# trimmed with fastp --detect_adapter_for_pe, re-paired (the files given to
-# bwa were named *_repaired.fq.gz; the pairs fastp writes are already in step,
-# so this step is left out here) and aligned with bwa mem 0.7.17; the
-# duplicates are marked on the pairs with both mates on chromosome 20.
+# with --exclude, as for the others, which removes 31 kb).  The reads are used
+# as delivered: no adapter trimming or quality filter (fastp's default filter
+# would drop 2% of the reads, the worst ones).  The GRCh38 bait catches the
+# chromosome 20 reads of GRCh37 just as well.
 V537=$GIAB/release/AshkenazimTrio/HG002_NA24385_son/v5.0q
 for f in HG002_GRCh37_v5.0q_smvar.benchmark.bed HG002_GRCh37_v5.0q_smvar.vcf.gz HG002_GRCh37_v5.0q_stvar.vcf.gz; do
   [ -s giab/$f ] || curl -sSf -o giab/$f $V537/$f
@@ -99,32 +119,56 @@ python3 "$SRC/makeTrustedBed.py" --contigs 20 \
     --exclude-vcf giab/HG002_GRCh37_v5.0q_smvar.vcf.gz \
     --exclude-vcf giab/HG002_GRCh37_v5.0q_stvar.vcf.gz \
     --genome ref/hs37d5.fa.fai --pad 10 --min-len 50 -o trusted_20.grch37.bed
-if [ ! -s bams/BGI5.chr20.bam ]; then
-  for r in 1 2; do [ -s fastq/BGI5.R$r.fq.gz ] || curl -sSf -o fastq/BGI5.R$r.fq.gz ${BGI5_FQ}_$r.fq.gz; done
-  fastp -w $THREADS --detect_adapter_for_pe -i fastq/BGI5.R1.fq.gz -I fastq/BGI5.R2.fq.gz \
-      -o fastq/BGI5.trim.R1.fq.gz -O fastq/BGI5.trim.R2.fq.gz -j fastq/BGI5.fastp.json -h fastq/BGI5.fastp.html
-  [ -s ref/hs37d5.fa.sa ] || bwa index ref/hs37d5.fa
-  bwa mem -t $THREADS ref/hs37d5.fa fastq/BGI5.trim.R1.fq.gz fastq/BGI5.trim.R2.fq.gz \
-    | samtools sort -@$((THREADS-1)) -o bams/BGI5.sorted.bam -
-  samtools index bams/BGI5.sorted.bam
-  samtools view -h bams/BGI5.sorted.bam 20 | awk -F'\t' '/^@/ || $7=="="' \
-    | samtools collate -@$((THREADS-1)) -O -u - bams/BGI5.collate \
-    | samtools fixmate -m -u - - \
-    | samtools sort -@$((THREADS-1)) -u - \
-    | samtools markdup -@$((THREADS-1)) - bams/BGI5.chr20.bam
-  samtools index bams/BGI5.chr20.bam
-fi
+for r in 1 2; do [ -s fastq/BGI5.R$r.fq.gz ] || fetch ${BGI5_FQ}_$r.fq.gz fastq/BGI5.R$r.fq.gz; done
+bait_align BGI5 ref/hs37d5.fa fastq/BGI5.R1.fq.gz fastq/BGI5.R2.fq.gz
 
-# Profiles, with seqProf's defaults (reported qualities, --qual-from overlap,
-# --mapq 30, variation mask on).  Only the "." rows go into src/seqsim_profiles.
-"$SRC/seqProf" -r ref/GRCh38_no_alt.fa -b trusted_chr20.bed -o prof/NOV6 bams/NOV6.chr20.bam 2> prof/NOV6.log
-"$SRC/seqProf" -r ref/GRCh38_GIABv3.fa -b trusted_chr20.bed -o prof/AVTI bams/AVTI.chr20.bam 2> prof/AVTI.log
-"$SRC/seqProf" -r ref/GRCh38_GIABv3.fa -b trusted_chr20.bed -o prof/NOVX bams/NOVX.chr20.bam 2> prof/NOVX.log
-"$SRC/seqProf" -r ref/hs37d5.fa -b trusted_20.grch37.bed -o prof/BGI5 bams/BGI5.chr20.bam 2> prof/BGI5.log
+# Every system the same way from here:
+# 1. pairsel.py: the pairs with both mates on the contig, facing each other, with
+#    an insert (between the unclipped 5' ends) of at least read length + 10 and
+#    at most 2000 bp: no adapter read-through, chosen without looking at
+#    mismatches, qualities or clips;
+# 2. bwa mem (local, defaults) of those pairs to the whole genome, duplicates
+#    marked;
+# 3. unclip.py: soft clips become ungapped matches, so that seqProf compares
+#    the clipped bases with the reference instead of skipping them;
+# 4. seqProf with --max-mm 1 (keep the error-dense reads, which are mostly the
+#    instrument's worst reads, not misplaced ones), otherwise its defaults
+#    (reported qualities, --qual-from overlap, --mapq 30, variation mask on).
+profile(){ # profile SYS SOURCE.bam CONTIG REF BED
+  local S=$1 SRCBAM=$2 CTG=$3 REF=$4 BED=$5
+  if [ ! -s bams/$S.sel.bam.bai ]; then
+    samtools view -u -F 0x900 $SRCBAM $CTG \
+      | samtools collate -O -u - tmp/$S.coll \
+      | samtools view - \
+      | python3 "$GIABDIR/pairsel.py" fastq/$S.sel.R1.fq fastq/$S.sel.R2.fq
+    [ -s $REF.sa ] || bwa index $REF
+    bwa mem -t $THREADS -R "@RG\tID:$S\tSM:HG002" $REF fastq/$S.sel.R1.fq fastq/$S.sel.R2.fq \
+      | samtools collate -@$((THREADS-1)) -O -u - tmp/$S.c \
+      | samtools fixmate -@$((THREADS-1)) -m -u - - \
+      | samtools sort -@$((THREADS-1)) -T tmp/$S.s -u - \
+      | samtools markdup -@$((THREADS-1)) -T tmp/$S.m - bams/$S.sel.bam
+    samtools index bams/$S.sel.bam
+  fi
+  if [ ! -s bams/$S.uc.bam ]; then
+    samtools view -h bams/$S.sel.bam | python3 "$GIABDIR/unclip.py" \
+      | samtools sort -@$((THREADS-1)) -T tmp/$S.u -o bams/$S.uc.bam -
+  fi
+  "$SRC/seqProf" --max-mm 1 -r $REF -b $BED -o prof/$S bams/$S.uc.bam 2> prof/$S.log
+}
+G38=ref/GRCh38_GIABv3.fa
+[ -s $G38.sa ] || bwa index $G38
+profile NOV6 bams/NOV6.chr20.bam chr20 $G38 trusted_chr20.bed
+profile NOVX bams/NOVX.bait.bam  chr20 $G38 trusted_chr20.bed
+profile AVTI bams/AVTI.chr20.bam chr20 $G38 trusted_chr20.bed
+profile G400 bams/G400.bait.bam  chr20 $G38 trusted_chr20.bed
+profile BGI5 bams/BGI5.bait.bam  20    ref/hs37d5.fa trusted_20.grch37.bed
+
+# Only the "." rows go into src/seqsim_profiles.
 for r in R1 R2; do
   grep -P '^\.\t' prof/NOV6$r.txt > prof/NovaSeq6000L151$r.txt
   grep -P '^\.\t' prof/NOVX$r.txt > prof/NovaSeqXL150$r.txt
   grep -P '^\.\t' prof/AVTI$r.txt > prof/AVITIL150$r.txt
   grep -P '^\.\t' prof/BGI5$r.txt > prof/BGISEQ500L100$r.txt
+  grep -P '^\.\t' prof/G400$r.txt > prof/DNBSEQG400L150$r.txt
 done
 echo "Profiles in $W/prof; the indel rates are in the summaries prof/*.log (art_illumina rates line)."

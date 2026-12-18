@@ -724,6 +724,7 @@ static const BuiltIn BUILTINS[] = {
     { "NOVX", "NovaSeq X",             150, "NovaSeqXL150R1",        "NovaSeqXL150R2" },
     { "AVTI", "Element AVITI",         150, "AVITIL150R1",           "AVITIL150R2" },
     { "BGI5", "BGISEQ-500",            100, "BGISEQ500L100R1",       "BGISEQ500L100R2" },
+    { "G400", "DNBSEQ-G400",           150, "DNBSEQG400L150R1",      "DNBSEQG400L150R2" },
 };
 static const int NBUILTINS = sizeof(BUILTINS)/sizeof(BUILTINS[0]);
 
@@ -734,10 +735,11 @@ static const int NBUILTINS = sizeof(BUILTINS)/sizeof(BUILTINS[0]);
 // art_illumina's defaults (-ir 9e-5 -dr 1.1e-4 -ir2 1.5e-4 -dr2 2.3e-4).
 struct SystemIndels { const char* sys; double ir, dr, ir2, dr2; };
 static const SystemIndels SYSTEM_INDELS[] = {
-    { "NOV6", 6.44e-06, 8.5e-06,  8.33e-06, 1.02e-05 },
-    { "NOVX", 8.07e-06, 8.92e-06, 8.91e-06, 1.01e-05 },
-    { "AVTI", 2.47e-06, 2.06e-06, 2.34e-06, 1.77e-06 },
-    { "BGI5", 5.43e-06, 3.54e-06, 3.66e-06, 4.47e-06 },
+    { "NOV6", 6.25e-06, 7.88e-06, 8.04e-06, 9.87e-06 },
+    { "NOVX", 8.16e-06, 8.82e-06, 9.25e-06, 1.03e-05 },
+    { "AVTI", 2.39e-06, 2.02e-06, 2.31e-06, 1.77e-06 },
+    { "BGI5", 6.37e-06, 3.71e-06, 4.32e-06, 4.76e-06 },
+    { "G400", 1.73e-05, 2.61e-05, 2.48e-05, 3.3e-05  },
 };
 static const int NSYSTEM_INDELS = sizeof(SYSTEM_INDELS)/sizeof(SYSTEM_INDELS[0]);
 
@@ -1249,6 +1251,7 @@ static void usage(ostream& os){
 "                       with their own default indel rates (see -ir):\n"
 "                         NOV6 NovaSeq 6000 (151bp)              NOVX NovaSeq X (150bp)\n"
 "                         AVTI Element AVITI (150bp)             BGI5 BGISEQ-500 (100bp)\n"
+"                         G400 DNBSEQ-G400 (150bp)\n"
 "    -1 [file]          First-read quality profile, in ART's format (overrides -ss)\n"
 "    -2 [file]          Second-read quality profile (required with -1 and -p)\n"
 "    -qs [n]            Shift every first-read quality score by n (art_illumina -qs)\n"
@@ -1258,11 +1261,11 @@ static void usage(ostream& os){
 "    -dr [rate]         First-read deletion rate   (default: 0.00011)\n"
 "    -ir2 [rate]        Second-read insertion rate (default: 0.00015)\n"
 "    -dr2 [rate]        Second-read deletion rate  (default: 0.00023)\n"
-"                       These four defaults are art_illumina's.  With -ss NOV6, NOVX, AVTI or BGI5\n"
-"                       the defaults are instead the rates measured for that system\n"
-"                       (NOV6: 6.44e-6 8.5e-6 8.33e-6 1.02e-5; NOVX: 8.07e-6 8.92e-6 8.91e-6 1.01e-5;\n"
-"                       AVTI: 2.47e-6 2.06e-6 2.34e-6 1.77e-6; BGI5: 5.43e-6 3.54e-6 3.66e-6 4.47e-6,\n"
-"                       in the order -ir -dr -ir2 -dr2)\n"
+"                       These four defaults are art_illumina's.  With -ss NOV6, NOVX, AVTI, BGI5\n"
+"                       or G400 the defaults are instead the rates measured for that system\n"
+"                       (NOV6: 6.25e-6 7.88e-6 8.04e-6 9.87e-6; NOVX: 8.16e-6 8.82e-6 9.25e-6 1.03e-5;\n"
+"                       AVTI: 2.39e-6 2.02e-6 2.31e-6 1.77e-6; BGI5: 6.37e-6 3.71e-6 4.32e-6 4.76e-6;\n"
+"                       G400: 1.73e-5 2.61e-5 2.48e-5 3.3e-5, in the order -ir -dr -ir2 -dr2)\n"
 "    --noindel          No insertions or deletions (same as -ir 0 -dr 0 -ir2 0 -dr2 0)\n"
 "    -k [n]             Maximum number of insertions, and of deletions, per read\n"
 "    -nf [n]            Drop reads whose template has >= n Ns, 0 to keep them (default: 1)\n"
