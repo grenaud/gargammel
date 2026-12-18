@@ -82,9 +82,12 @@ for m in re.finditer(r"[ACGT]{50,}",s): print(">chr20_%d\n%s"%(m.start(),m.group
 fi
 
 # BGISEQ-500: 2x100, aligned to hs37d5 (GRCh37), so the trusted regions are
-# made again from the GRCh37 benchmark (55.8 Mb; the conserved exons, in
-# GRCh37 coordinates, were left out as above).  Its reads were trimmed with
-# fastp --detect_adapter_for_pe and aligned with bwa mem 0.7.17; the
+# made again from the GRCh37 benchmark (55.8 Mb; for the shipped profile the
+# conserved exons of chromosome 20, in GRCh37 coordinates, were also left out
+# with --exclude, as for the others, which removes 31 kb).  Its reads were
+# trimmed with fastp --detect_adapter_for_pe, re-paired (the files given to
+# bwa were named *_repaired.fq.gz; the pairs fastp writes are already in step,
+# so this step is left out here) and aligned with bwa mem 0.7.17; the
 # duplicates are marked on the pairs with both mates on chromosome 20.
 V537=$GIAB/release/AshkenazimTrio/HG002_NA24385_son/v5.0q
 for f in HG002_GRCh37_v5.0q_smvar.benchmark.bed HG002_GRCh37_v5.0q_smvar.vcf.gz HG002_GRCh37_v5.0q_stvar.vcf.gz; do
