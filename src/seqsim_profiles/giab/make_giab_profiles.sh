@@ -10,7 +10,7 @@
 #
 # This is a record of the commands rather than a polished tool.  It downloads
 # about 4 GB of BAM slices (NOV6, AVTI) and about 44 GB (NOVX), 113 GB (BGI5)
-# and 25 GB (G400) of FASTQ; the baited FASTQ reads and the selected chr20
+# and 54 GB (G400) of FASTQ; the baited FASTQ reads and the selected chr20
 # pairs are aligned with bwa mem, a few hours each on 4 threads.
 #
 # Needs: samtools (with network support), bwa 0.7.17, BBMap's bbduk.sh,
@@ -57,11 +57,14 @@ python3 "$SRC/makeTrustedBed.py" --contigs chr20 \
     --genome ref/GRCh38_GIABv3.fa.fai --pad 10 --min-len 50 -o trusted_chr20.bed
 
 # Download with resume: GIAB's server drops long transfers (curl error 18).
+# The file gets its name only when complete (the shipped runs also checked the
+# md5 sums of GIAB's md5.in files).
 fetch(){ # fetch URL FILE
   local n=0
-  until curl -sSf --retry 5 -C - -o "$2" "$1"; do
+  until curl -sSf --retry 5 -C - -o "$2.part" "$1"; do
     n=$((n+1)); [ $n -lt 200 ] || { echo "giving up on $1" >&2; exit 1; }; sleep 10
   done
+  mv "$2.part" "$2"
 }
 
 # NovaSeq 6000 and AVITI: the BAMs are indexed, so only chr20 is downloaded.

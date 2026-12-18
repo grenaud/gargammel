@@ -737,8 +737,9 @@ uniformly over the three other bases, while real runs have a skewed spectrum
 (on the NovaSeq 6000, C>A, T>A, G>T, T>G and A>C dominate; on the BGISEQ-500,
 errors on a reference A, A>G most of all, on the second read; on the
 DNBSEQ-G400, C>G and G>C). Nor is the rate itself exactly reproduced: the
-reported qualities are over-confident in all these runs, mostly because of a
-small set of error-dense reads (0.3-1.2%) whose high qualities are wrong, and
+reported qualities are over-confident in these runs (all but the BGISEQ-500's
+second read), mostly because of a small set of error-dense reads (0.3-1.2%)
+whose high qualities are wrong, and
 seqSim also turns the lowest qualities, those of N calls, into substitutions.
 Reads simulated with these profiles carry 50-86% of the measured substitution
 rate on the NovaSeqs and the DNBSEQ-G400, 108-139% on the AVITI and the
@@ -758,7 +759,9 @@ UTRs of the same exons (measured apart, 531 kb) and 1.62 on chr20. This
 comparison was made with the first version of the profiles (seqProf's
 defaults on bwa-mem's local alignments: soft-clipped bases and reads with
 more than 10% mismatches left out), on chr20 and on the coding sequence
-alike. On all three instruments:
+alike, and was not repeated with the final method, which counts more errors
+(on chr20, reported Q37 of the NovaSeq 6000 is then empirically Q35.0 on the
+first read). On all three instruments:
 
 * seqProf's variation mask is enough for a single-individual sample at this
   depth (30-80x; the mask needs 10 reads at a site to act). Over that coding
@@ -865,7 +868,7 @@ Options worth knowing about (`src/seqProf --help` lists them all):
     profiled.
   * `--mapq` (default 30), `--max-mm` (default 0.1: drop reads whose
     mismatches and indels exceed 10% of their aligned bases, probably
-    misplaced; on well-mapped trusted regions most such reads are the run's
+    misplaced; on well-mapped trusted regions many such reads are the run's
     worst reads rather than misplaced ones, and `--max-mm 1` keeps them),
     `--keep-dups`, `--keep-qcfail`. Secondary and supplementary
     alignments are never used.

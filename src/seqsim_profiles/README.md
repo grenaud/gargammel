@@ -81,26 +81,29 @@ the commands):
   the pairs): they hold no adapter read-through, and the choice looks at no
   mismatch, quality or clip.  They were realigned with bwa-mem 0.7.17 (whole
   genome, defaults) and their duplicates marked with samtools markdup.
-* bwa-mem soft-clips error-dense read ends (1.4-3.6% of the reads here), and
+* bwa-mem soft-clips error-dense read ends (1.4-3.6% of the alignment
+  records here), and
   seqProf never counts soft-clipped bases.  So every soft clip was turned into
   an ungapped alignment (`giab/unclip.py`): the clipped bases are compared with
   the reference one by one, and their differences counted as substitutions.
   (Forcing the alignment end to end instead, with bwa-mem patched never to
-  clip, gives the same substitution rates within 1%, but breaks the junk at
-  read ends into spurious insertions and inflates the indel rates 2 to 17
-  times, depending on how long insertions near read ends are treated.)
+  clip, was tested on a million pairs of each run: with seqProf's default
+  filter its substitution rates were within 2.5% of these, but it breaks the
+  junk at read ends into spurious indels, 9 to 130 times the insertion rate
+  and 1.6 to 7 times the deletion rate, and still 2 to 19 times the
+  insertion rate after turning long insertions near read ends back into
+  mismatches.)
 * seqProf ran with `--max-mm 1`.  Its default (0.1) drops reads whose
   mismatches and indels exceed 10% of their aligned bases, as probably
-  misplaced; once clipped ends are counted these are 0.3-1.2% of the reads,
-  and they are mostly the instrument's worst reads rather than misplaced ones:
-  on the trusted bases of 10 Mb of chr20, their mismatches have about the
-  qualities and the spectrum of the run's other errors (on the NovaSeqs about
-  three quarters of them in the lowest quality bin above N calls, against
-  83-89% in the other reads, and far fewer transitions than the two thirds of
-  real sequence differences) and are spread along the read.  On the
-  AVITI and the DNBSEQ-G400 a larger share of their mismatches carries high
-  qualities (29-41% at Q30 or more, against 5-7% in the other reads), so some
-  misplaced or chimeric reads remain among them.  Otherwise seqProf's defaults: reported
+  misplaced; once clipped ends are counted these are 0.3-1.2% of the reads.
+  On the NovaSeqs they are mostly the runs' worst reads: a third of their
+  bases carry the lowest quality bin (1-3% in the other reads), and so do
+  about three quarters of their mismatches.  On the AVITI, the BGISEQ-500
+  and the DNBSEQ-G400, 17-45% of their mismatches carry Q30 or more (4-10% in
+  the other reads), so misplaced or chimeric reads are probably among them,
+  and nothing in the data tells them apart from bad reads.  Keeping them all
+  favors no read; the default filter gives the other bound (below).
+  Otherwise seqProf's defaults: reported
   qualities, `--qual-from overlap`, MAPQ 30, variation mask on.  The files
   hold the `.` rows of its output.
 
@@ -129,17 +132,23 @@ Counting every base of every read matters for the substitutions: a first
 version of these profiles, which skipped soft-clipped bases and the reads
 with more than 10% mismatches (and, for the BGISEQ-500, used reads that had
 been through fastp's quality filter), measured 1.4 to 1.9 times fewer
-(0.00192 / 0.00327 on the NovaSeq 6000).  Skipping the clipped bases alone
-hides 2-11% of them; most of the rest are in the error-dense reads.  The
-qualities and the indel rates hardly move: the mean quality of a cycle by
-0.06 at most (0.2 on the BGISEQ-500's second read, now without fastp's
-filter), the indel rates by 7% at most (18% on the BGISEQ-500).
+(0.00192 / 0.00327 on the NovaSeq 6000).  The two compound: counting the
+clipped bases makes some reads exceed 10% mismatches, which the default
+filter then drops.  With every read kept, skipping the clipped bases would
+hide 11-44% of the substitutions; with the filter, 2-10%.  With seqProf's
+default filter (the other bound) the substitution rates are NOV6 0.0020 /
+0.0033, NOVX 0.0019 / 0.0022, AVTI 0.00055 / 0.0011, BGI5 0.0023 / 0.0028
+and G400 0.0037 / 0.0094, and the indel rates 1-21% lower.  The qualities and
+the indel rates hardly move from the first version: the mean quality of a
+cycle by 0.06 at most (0.08 and 0.2 on the BGISEQ-500's first and second
+reads, now without fastp's filter), the indel rates by 7.3% at most (18% on
+the BGISEQ-500).
 
 Over all the reads, the qualities these instruments report are
 over-confident: the substitution rate they predict is 49-86% of the measured
-one, except on the BGISEQ-500's second read (115%); base-weighted, reported
+one, except on the BGISEQ-500's second read (115%), so 9 reads of 10; base-weighted, reported
 qualities are 0.3-6.5 Q above the measured error rate (most on the AVITI,
-whose Q45 bases err as Q39-40 when every read is counted).  Without the
+whose Q45 bases err as Q38.6-40 when every read is counted).  Without the
 0.3-1.2% of error-dense reads they range from 2 Q over-confident to 3 Q
 under-confident, so most of the miscalibration sits in a small set of reads
 whose high qualities are wrong.  The profiles keep the qualities as reported (as
