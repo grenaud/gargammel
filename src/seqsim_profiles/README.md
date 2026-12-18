@@ -104,7 +104,8 @@ somewhat (aligners clip mismatches near read ends).
 
 The substitutions of these runs are not uniform over the three other bases
 (on the NovaSeq 6000, for instance, A>C, C>A, G>T, T>A and T>G dominate; C>T
-and G>A are rare; on the BGISEQ-500, A>G and A>C), and ART's model, which seqSim follows, draws them
+and G>A are rare; on the BGISEQ-500 the second read's errors fall mostly on a
+reference A, A>G most of all, while the first read's are spread more evenly), and ART's model, which seqSim follows, draws them
 uniformly: the qualities, and so the substitution rate along the read, are
 reproduced, the substitution spectrum is not.
 
