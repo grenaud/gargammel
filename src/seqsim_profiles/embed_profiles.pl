@@ -10,8 +10,8 @@
 #
 # Most profiles are the empirical quality-score distributions shipped with
 # ART (art_illumina, MountRainier 2016-06-05), Copyright (c) 2008-2016
-# Weichun Huang, GPL-3 or later.  NovaSeq6000*, NovaSeqX* and AVITI* were
-# measured with seqProf on Genome in a Bottle HG002 data (see giab/).  See
+# Weichun Huang, GPL-3 or later.  NovaSeq6000*, NovaSeqX*, AVITI* and BGISEQ500*
+# were measured with seqProf on Genome in a Bottle HG002 data (see giab/).  See
 # README.md in this directory.
 #
 use strict;
