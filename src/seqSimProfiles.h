@@ -5,8 +5,8 @@
  * by src/seqsim_profiles/embed_profiles.pl) are the empirical quality-score
  * profiles of ART (art_illumina, MountRainier 2016-06-05), Copyright (c)
  * 2008-2016 Weichun Huang, distributed under the GNU GPL version 3 or later,
- * and the NovaSeq 6000, NovaSeq X and AVITI profiles measured with seqProf on
- * Genome in a Bottle HG002 data (see src/seqsim_profiles/README.md).
+ * and the NovaSeq 6000, NovaSeq X, AVITI and BGISEQ-500 profiles measured with
+ * seqProf on Genome in a Bottle HG002 data (see src/seqsim_profiles/README.md).
  *
  * Huang W, Li L, Myers JR, Marth GT. "ART: a next-generation sequencing read
  * simulator." Bioinformatics 28.4 (2012): 593-594.
