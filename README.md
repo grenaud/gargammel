@@ -721,7 +721,7 @@ The data, the trusted regions, the full statistics and the commands are in
 ART profile, only the qualities are reproduced, and the substitutions are drawn
 uniformly over the three other bases, while real runs have a skewed spectrum
 (on the NovaSeq 6000, A>C, C>A, G>T, T>A and T>G dominate; on the BGISEQ-500,
-A>G and A>C).
+errors on a reference A, A>G most of all, on the second read).
 
 **Trusted regions from conserved primate proteins.** A profile needs regions
 where the sample matches the reference. For a sample without a truth set like
