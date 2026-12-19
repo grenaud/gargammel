@@ -201,13 +201,14 @@ simulate the in vivo process by which ancient DNA fragments are retrieved:
 * fragSim: simulation of ancient DNA fragments being retrieved at random from the genome
 * deamSim: simulation of damage to the fragments selected by fragSim
 * seqSim: adding of adapters and simulation of the Illumina sequencing, with
-  ART's sequencing errors and quality scores (see the section on seqSim below)
+  ART's sequencing errors and quality scores, or an error model measured with
+  seqProf (see the section on seqSim below)
 
 Before seqSim, the last step was adptSim, which adds the adapters to create
 raw Illumina reads (without errors and quality scores), followed by ART's
 art_illumina, which adds the sequencing errors and quality scores. seqSim
-writes the same reads as those two in one program; `gargammel.pl --sim art`
-still runs them (after `make art`).
+writes the same reads as those two in one program (with art_illumina's error
+model); `gargammel.pl --sim art` still runs them (after `make art`).
 
 * seqProf builds an ART quality profile from your own aligned reads (with
   `src/makeTrustedBed.py` to prepare the regions it trusts), which
@@ -327,10 +328,11 @@ single- or paired-end; when `-rl` is not given and the default of 75bp is
 longer than that (GA1, MinS), the longest allowed length is used.
 
 Five instruments that ART does not cover, whose profiles were measured with
-seqProf on Genome in a Bottle data, are also available, with their own indel
-rates: NOV6 (NovaSeq 6000, 151bp), NOVX (NovaSeq X, 150bp), AVTI (Element
-AVITI, 150bp), BGI5 (BGISEQ-500, 100bp) and G400 (DNBSEQ-G400, 150bp). See "Profiles measured on HG002"
-below.
+seqProf on Genome in a Bottle data, are also available, each with an error
+model measured in the same data (substitution types, indel rates and indel
+lengths; `--sim seqsim` only): NOV6 (NovaSeq 6000, 151bp), NOVX (NovaSeq X,
+150bp), AVTI (Element AVITI, 150bp), BGI5 (BGISEQ-500, 100bp) and G400
+(DNBSEQ-G400, 150bp). See "Profiles measured on HG002" below.
 
 
 
@@ -506,14 +508,18 @@ no GSL, no bamtools, no libgab and no download. The ART quality profiles of
 every `-ss` system are built into the binary, so a static seqSim is
 self-contained.
 
-It writes the same reads as adptSim followed by the art_illumina that
-gargammel builds. seqSim follows art_illumina draw for draw with the same
-random number generator, so for the same amplicons and seed the FASTQ is
-byte-for-byte identical, with or without indels, single- or paired-end, on all
-eleven of art_illumina's sequencing systems (and on NOV6, NOVX, AVTI, BGI5 and G400, when
-art_illumina is given their profile files and rates). `--adptseed` stands in for adptSim's `--seed`, which
-covers the random bases that pad fragments shorter than read plus adapter. The
-reads match art_illumina exactly, not just statistically.
+With art_illumina's error model, it writes the same reads as adptSim followed
+by the art_illumina that gargammel builds. seqSim follows art_illumina draw for
+draw with the same random number generator, so for the same amplicons and seed
+the FASTQ is byte-for-byte identical, with or without indels, single- or
+paired-end, on all eleven of art_illumina's sequencing systems (and on NOV6,
+NOVX, AVTI, BGI5 and G400 with `--art-errors`, when art_illumina is given
+their profile files and rates). `--adptseed` stands in for adptSim's
+`--seed`, which covers the random bases that pad fragments shorter than read
+plus adapter. The reads match art_illumina exactly, not just statistically.
+The five systems measured with seqProf use a measured error model instead
+unless `--art-errors` is given (see "The measured error model" below), and so
+does `--errmodel`.
 
 gargammel.pl picks the last stage with `--sim`:
 
@@ -524,7 +530,10 @@ gargammel.pl picks the last stage with `--sim`:
   default only if seqSim is not built.
 
 seqSim takes its seeds in the order adptSim and art take theirs, so a run
-with `--seed` gives the same reads with either choice.
+with `--seed` gives the same reads with either choice, except where seqSim
+uses a measured error model, which art_illumina does not have: `-ss NOV6`,
+`NOVX`, `AVTI`, `BGI5` and `G400`, and `--profile-prefix` with an error model
+file. With `--sim art` gargammel.pl warns that the reads do not follow it.
 
 `--threads N` (default 2) is handed to seqSim as `-t N`, the number of
 threads compressing each output file; the reads are the same whatever the
@@ -603,13 +612,66 @@ the end of its error-rate table for quality scores of 80 and above, which
 take `-qs` shifts of about +40. seqSim uses 10^(-Q/10) there.
 
 seqSim is derived from ART and distributed, like ART, under the GNU GPL version
-3 or later. The algorithm and the quality profiles (`src/seqsim_profiles/`, embedded in
+3 or later. The algorithm (but for the measured error model below) and the ART quality profiles (`src/seqsim_profiles/`, embedded in
 `src/seqSimProfiles.cpp` by `src/seqsim_profiles/embed_profiles.pl`) are those
 of art_illumina (ART MountRainier 2016-06-05, Copyright (c) 2008-2016 Weichun
 Huang). If you use seqSim, please cite ART as well as gargammel:
 
     Huang, Weichun, et al. "ART: a next-generation sequencing read simulator."
     Bioinformatics 28.4 (2012): 593-594.
+
+### The measured error model
+
+art_illumina's error model makes a base of quality Q wrong with probability
+10^(-Q/10) and draws the wrong base uniformly among the three others, and its
+indels are 1 bp each, at a per-base rate that is the same for every system.
+What differs between real sequencing systems is more than the qualities: the
+types of substitution, and the rates and lengths of the indels. seqSim can
+follow an error model measured by seqProf for these, while the qualities
+still come from the profile:
+
+* **Substitutions.** A base of quality Q whose template base is `a` is wrong
+  with probability f_a x 10^(-Q/10), where f_a is the measured error rate of
+  reference base `a` divided by the mean error rate over all bases. The mean
+  of f over the measured base composition is 1, so a quality keeps its meaning
+  on average: Q40 is one error in 10,000 bases over a template of that
+  composition, more on the bases that err more, less on the others. The wrong
+  base is then `b` with the measured share of `a`>`b` among the substitutions
+  of `a`. An N in the template is scored 1 and left as it is, as before.
+* **Indels.** Insertion and deletion *events* come at their measured rates
+  per base (the number of events in a read is binomial), each of a length
+  drawn from the measured length distribution, at a uniform position (a
+  deletion before a read position from the second on); events do not overlap
+  or touch. Inserted bases are random, and go through the same substitution
+  step. A read with deletions reads on past its usual end into the rest of the
+  fragment and the adapter (with `-amp`, past the end of the amplicon), then
+  into random bases, so the read keeps its length and nothing is drawn again.
+
+The model is used by `-ss NOV6`, `NOVX`, `AVTI`, `BGI5` and `G400` (built in,
+listed in the sixth column of `seqSim --profiles` and printed by
+`--dumpprofile`), and by `--errmodel [file]` with any profile, e.g. seqProf's
+`[prefix]errmodel.txt` with its `[prefix]R1.txt`/`R2.txt`. With a model,
+`-ir`/`-dr`/`-ir2`/`-dr2` set the event rates per base (the lengths still come
+from the model), `--noindel` sets them to 0 and `-k` caps the number of
+insertion events, and of deletion events, per read. `--art-errors` goes back
+to art_illumina's model, with the indel rates of `-ss`: the reads of earlier
+versions, and of art_illumina. The summary on stderr names the model in use
+and its event rates and mean lengths. Reads with the model take about as long
+to simulate as without.
+
+The model file is plain text (gzipped or not), its first line `#seqSim error
+model 1`, then tab-separated lines in any order (lines starting with `#` are
+comments, unknown keys are skipped), for `R1` and, for paired-end reads, `R2`:
+
+    length  R1  150
+    bases   R1  <A> <C> <G> <T>          reference bases compared
+    subst   R1  <A>C> <A>G> <A>T> <C>A> <C>G> <C>T> <G>A> <G>C> <G>T> <T>A> <T>C> <T>G>
+    ins     R1  <length> <events> <length> <events> ...
+    del     R1  <length> <events> ...
+
+All counts are in the orientation the sequencer read the bases. The rate of
+insertion events is the sum of the `ins` events over the sum of `bases`, and
+likewise for deletions.
 
 
 Sequencing indels:
@@ -677,8 +739,9 @@ if the indel rate is something your analysis is sensitive to:
 * they were estimated on **35bp reads on the Illumina chemistry of around
   2010**, so they are not a description of any current platform;
 * they are the same **whichever of art_illumina's platforms you select with
-  `-ss`** (seqSim's NOV6, NOVX, AVTI, BGI5 and G400 come with rates of their own,
-  see "Profiles measured on HG002" below). This is
+  `-ss`** (seqSim's NOV6, NOVX, AVTI, BGI5 and G400 come with a measured
+  error model of their own, with indel events of measured rates and lengths,
+  see "The measured error model" above). This is
   unlike the substitution errors, which are drawn from the empirical quality
   profile of the platform you chose, and so do track it;
 * the per-read numbers above follow from the per-base rate and nothing else.
@@ -690,6 +753,9 @@ estimate for the data you are emulating — mapping your real reads and counting
 gapped alignments will give you one — pass it to art_illumina directly with
 `-ir`, `-dr`, `-ir2` and `-dr2`, or switch indels off with
 `gargammel.pl --noindel` if they would confound what you are measuring.
+seqProf measures them for you, and its error model file gives seqSim the
+event rates and lengths as well (`--errmodel`, or `gargammel.pl
+--profile-prefix`; see "The measured error model" above).
 
     Huang, Weichun, et al. "ART: a next-generation sequencing read simulator."
     Bioinformatics 28.4 (2012): 593-594.
@@ -712,38 +778,56 @@ base, and no read is dropped for having too many mismatches:
     gargammel.pl -ss AVTI --comp 0,0,1 -n 1000000 -l 40 -o data/simulation data/
     src/seqSim -ss NOVX -p -l 150 --seed 4 --adptseed 3 -o sim_s fragments.fa.gz
 
-| -ss | instrument | read length | mean quality R1/R2 | substitutions R1/R2 | indels per base (ins./del., R1) |
-|---|---|---|---|---|---|
-| NOV6 | NovaSeq 6000 | 151 | 35.9 / 35.5 | 0.0033 / 0.0061 | 6.3e-6 / 7.9e-6 |
-| NOVX | NovaSeq X (25B) | 150 | 38.8 / 38.8 | 0.0029 / 0.0040 | 8.2e-6 / 8.8e-6 |
-| AVTI | Element AVITI (UltraQ) | 150 | 43.7 / 42.8 | 0.00080 / 0.0018 | 2.4e-6 / 2.0e-6 |
-| BGI5 | BGISEQ-500 (PCR-free) | 100 | 34.7 / 34.0 | 0.0033 / 0.0036 | 6.4e-6 / 3.7e-6 |
-| G400 | DNBSEQ-G400 | 150 | 34.8 / 33.2 | 0.0040 / 0.0105 | 1.7e-5 / 2.6e-5 |
+| -ss | instrument | read length | mean quality R1/R2, calibrated (reported) | substitutions R1/R2 | insertion events per base, mean length (R1) | deletion events per base, mean length (R1) |
+|---|---|---|---|---|---|---|
+| NOV6 | NovaSeq 6000 | 151 | 34.5 / 31.3 (35.9 / 35.5) | 0.0033 / 0.0061 | 3.1e-6, 2.0 bp | 5.2e-6, 1.5 bp |
+| NOVX | NovaSeq X (25B) | 150 | 36.2 / 34.7 (38.8 / 38.8) | 0.0029 / 0.0040 | 4.5e-6, 1.8 bp | 6.0e-6, 1.5 bp |
+| AVTI | Element AVITI (UltraQ) | 150 | 39.9 / 38.2 (43.7 / 42.8) | 0.00080 / 0.0018 | 6.6e-7, 3.6 bp | 6.6e-7, 3.1 bp |
+| BGI5 | BGISEQ-500 (PCR-free) | 100 | 35.1 / 35.7 (34.7 / 34.0) | 0.0033 / 0.0036 | 3.9e-6, 1.6 bp | 1.8e-6, 2.0 bp |
+| G400 | DNBSEQ-G400 | 150 | 34.3 / 30.2 (34.8 / 33.2) | 0.0040 / 0.0105 | 1.4e-5, 1.3 bp | 1.7e-5, 1.6 bp |
 
-Each comes with the insertion and deletion rates measured in the same data,
-which seqSim (and gargammel.pl, for both `--sim` choices) uses unless
-`-ir`/`-dr`/`-ir2`/`-dr2` or `--noindel` say otherwise. They are 11 to 23
+Each comes with an error model measured in the same data (see "The measured
+error model" above): substitution types by reference base, and insertion and
+deletion events with their rates and lengths, which seqSim (and gargammel.pl
+with `--sim seqsim`) uses unless `--art-errors` is given;
+`-ir`/`-dr`/`-ir2`/`-dr2` or `--noindel` set the event rates. With
+`--art-errors`, and with `--sim art`, the measured rates of inserted and
+deleted bases are art_illumina's per-base indel rates instead. They are 11 to 23
 times lower than art_illumina's fixed defaults on the NovaSeqs, 14 to 48 times
 lower on the BGISEQ-500, 4 to 7 times lower on the DNBSEQ-G400 and 38 to 130
 times lower on the AVITI; every other
 `-ss` keeps those defaults (see "Sequencing indels" above). art_illumina has
-no built-in profile for these five systems, so with `--sim art` gargammel.pl hands it the profile
-files and the rates; the reads are the same as with `--sim seqsim`.
+no built-in profile for these five systems, so with `--sim art` gargammel.pl
+hands it the profile files and the rates, and warns that the reads do not
+follow the measured error model; they are those of `seqSim -ss X --art-errors`.
 
 The data, the trusted regions, the full statistics and the commands are in
-`src/seqsim_profiles/README.md` and `src/seqsim_profiles/giab/`. As with every
-ART profile, only the qualities are reproduced, and the substitutions are drawn
-uniformly over the three other bases, while real runs have a skewed spectrum
-(on the NovaSeq 6000, C>A, T>A, G>T, T>G and A>C dominate; on the BGISEQ-500,
-errors on a reference A, A>G most of all, on the second read; on the
-DNBSEQ-G400, C>G and G>C). Nor is the rate itself exactly reproduced: the
-reported qualities are over-confident in these runs (all but the BGISEQ-500's
-second read), mostly because of a small set of error-dense reads (0.3-1.2%)
-whose high qualities are wrong, and
-seqSim also turns the lowest qualities, those of N calls, into substitutions.
-Reads simulated with these profiles carry 50-86% of the measured substitution
-rate on the NovaSeqs and the DNBSEQ-G400, 108-139% on the AVITI and the
-BGISEQ-500. `seqProf --recal` makes profiles that follow the measured rates.
+`src/seqsim_profiles/README.md` and `src/seqsim_profiles/giab/`. Real runs
+have a skewed substitution spectrum (on the NovaSeq 6000, C>A, T>A, G>T, T>G
+and A>C dominate; on the BGISEQ-500, errors on a reference A, A>G most of all,
+on the second read; on the DNBSEQ-G400, C>G and G>C), which the error model
+reproduces; with `--art-errors`, as with every ART profile, the substitutions
+are drawn uniformly over the three other bases.
+
+The qualities of these profiles are calibrated: a simulated base of Q40 is
+wrong once in 10,000. The qualities the instruments report are not: they are
+over-confident in these runs (all but the BGISEQ-500's second read; they
+predict 49-86% of the measured substitution rate), mostly because of a small
+set of error-dense reads (0.3-1.2%) whose high qualities are wrong. So the
+profiles were made with `seqProf --recal`, which gives each quality of each
+cycle the error rate measured for it, and `--no-ncalls`, which leaves out the
+N calls (at most 0.11% of the bases, at the lowest quality; seqSim writes no N
+and would turn them into substitutions). Their mean quality is lower than the
+reported one (in brackets in the table), except on the BGISEQ-500. Reads
+simulated with them from chr20 (1.5 million pairs per system), aligned and
+profiled as the real reads were (the BGISEQ-500's on GRCh38), carry 100-104% of the measured substitution
+rate, each of the 12 substitution types at 99-105% of its measured rate,
+qualities within 0.02-0.13 Q of the error rate measured for them (the
+instruments' own: 0.7-6.5 Q, as a base-weighted absolute difference), and 89-101% of the measured insertion and
+deletion event rates (80-81% on the AVITI's first read, from about 100 simulated events of each kind),
+with length distributions close to the measured ones (mean lengths within 15%). The aligner misses some of the
+simulated indels, as it must miss some of the real ones, so the true indel
+rates are probably up to about 10% higher than the measured ones.
 
 **Trusted regions from conserved primate proteins.** A profile needs regions
 where the sample matches the reference. For a sample without a truth set like
@@ -817,12 +901,27 @@ writes:
     called base (the `A`, `T`, `G`, `C` rows, used with `art_illumina -sp`).
   * `myrun.stats.tsv`: for every cycle, the mean quality, the substitution
     rate and the count of each of the 12 substitution types, insertions and
-    deletions; and for every reported quality, the error rate observed.
+    deletions; for every reported quality, the error rate observed; and, in
+    a last section (`#INDEL`: read, `ins` or `del`, length, events), the
+    number of insertion and deletion events of each length.
+  * `myrunerrmodel.txt`: the error model that `seqSim --errmodel` reads, from
+    the same reads as the profiles (those of the profile length). For each
+    read of the pair, tab-separated: `length` (the profile length), `bases`
+    (the trusted reference bases compared, for reference A, C, G and T),
+    `subst` (the count of each substitution type, reference>read, in the
+    order A>C A>G A>T C>A C>G C>T G>A G>C G>T T>A T>C T>G), and `ins` and
+    `del` (length, number of events, for each length seen; an event is one
+    CIGAR operation, and the rare ones longer than 1,000 bp are counted as
+    1,000 bp). Everything is in the orientation the sequencer read the
+    bases, and is the sum of the cycle rows of the statistics; lines
+    starting with `#` are comments (the command line, among others). With
+    `--no-damage`, C>T and G>A are left out of it as out of the statistics.
   * a summary on stderr: reads used and skipped (and why), bases examined,
-    substitution rate by type, insertion and deletion rates, mean quality
-    along the read, how well the qualities predict the errors, warnings, and
-    the art_illumina command line to use, with the `-ir`/`-dr`/`-ir2`/`-dr2`
-    values that reproduce the indel rates seen in the data.
+    substitution rate by type, insertion and deletion rates and the mean
+    length of the events, mean quality along the read, how well the
+    qualities predict the errors, warnings, and the art_illumina command
+    line to use, with the `-ir`/`-dr`/`-ir2`/`-dr2` values that reproduce the
+    indel rates seen in the data.
 
 Unlike `art_profiler_illumina`, seqProf knows where each read comes from, so
 it can count real errors: reads aligned to the reverse strand are turned back
@@ -833,11 +932,17 @@ reference is taken as a sequencing error (soft-clipped bases are never
 counted as errors). Aligners clip error-dense read ends, so a profile of
 local alignments underestimates the errors; `src/seqsim_profiles/giab/unclip.py`
 turns soft clips into ungapped matches first, which is how the HG002
-profiles above were made, together with `--max-mm 1`. The profile itself holds only qualities, which is all
+profiles above were made, together with `--max-mm 1`, `--recal` and
+`--no-ncalls`. The profile itself holds only qualities, which is all
 ART's format can hold: ART draws its substitutions from them, with the three
 other bases equally likely, and places its indels uniformly along the read.
 The substitution types, their position dependence and the indel rates seen in
-your data are reported, but ART cannot reproduce more than that.
+your data are reported, but ART cannot reproduce more than that. seqSim can
+go further with the error model file: with `--errmodel myrunerrmodel.txt` it
+draws the wrong base from the substitution types measured, with a per-base
+factor that keeps the qualities calibrated on average, and the indels with
+the event rates and lengths measured (the position dependence still comes
+from the qualities only).
 
 Options worth knowing about (`src/seqProf --help` lists them all):
 
@@ -896,6 +1001,11 @@ Options worth knowing about (`src/seqProf --help` lists them all):
     cycle, the quality matching the error rate actually observed, so that ART
     reproduces your error rate instead. Values the data do not contradict are
     left alone.
+  * `--no-ncalls`: leaves the N calls out of the quality distributions of the
+    profiles (the statistics still count them). seqSim and art_illumina never
+    write an N, so they would turn the low quality of an N call into a
+    substitution, which the real N call is not. The built-in profiles of
+    NOV6, NOVX, AVTI, BGI5 and G400 were made with `--recal --no-ncalls`.
   * `--no-damage`: leaves C>T and G>A out of the error counts (see the
     caveats).
 
@@ -976,17 +1086,27 @@ with the values seqProf printed, e.g.:
     src/seqSim -1 myrunR1.txt -2 myrunR2.txt \
         -ir 9e-05 -dr 0.00011 -ir2 0.00015 -dr2 0.00023 -p -l 150 ...
 
+or, with seqSim only, the measured substitution types and indels of the
+error model in place of art_illumina's uniform substitutions and 1 bp indels
+(the indel rates then come from the model, no `-ir`/`-dr` needed):
+
+    src/seqSim -1 myrunR1.txt -2 myrunR2.txt --errmodel myrunerrmodel.txt -p -l 150 ...
+
 In a gargammel simulation, `--profile-prefix myrun` takes the place of `-ss`:
 gargammel.pl then hands `-1 myrunR1.txt -2 myrunR2.txt` (`-1` alone with
-`-se`) to seqSim or art_illumina, whichever `--sim` picks, and both give the
-same reads for the same `--seed`:
+`-se`) to seqSim or art_illumina, whichever `--sim` picks, and, if
+`myrunerrmodel.txt` exists, `--errmodel myrunerrmodel.txt` to seqSim, which
+then follows the measured substitution types and indels. art_illumina has no
+error model: with `--sim art` gargammel.pl warns that the file is not used.
+Without an error model file both give the same reads for the same `--seed`:
 
     gargammel.pl --profile-prefix myrun -n 1000000 --comp 0,0,1 -l 40 -o data/simulation data/
 
 The profiles are as long as your reads, and so is the longest read length
 they allow; without `-rl`, a profile shorter than the default of 75bp sets the
-read length. gargammel.pl does not pass seqProf's suggested indel rates on:
-it uses the default rates (or none with `--noindel`).
+read length. Without an error model, gargammel.pl does not pass seqProf's
+suggested indel rates on: it uses the default rates (or none with `--noindel`,
+which also removes the error model's indels).
 The indel rates seqProf suggests are for gargammel's art_illumina, whose indel
 table is corrected (see "Sequencing indels" above); ART 2.5.8 as distributed
 would produce far fewer indels with the same values.
