@@ -47,6 +47,17 @@ Where a gzip or BAM file is written, compressing it is most of the time, and the
   * fragSim loops forever on a fragment longer than its contig without `--circ`, and dies with SIGFPE on an empty contig.
 * `make -j` could fail in a clean tree (several targets ran `make -C src` at once); use `make` or `make -C src -j4`.
 
+1.3.1
+-------------------------------------------------------------------------------------
+
+A bug-fix release. Nothing changes in the reads.
+
+### Fixed: seqSim accepted a truncated gzip input with zlib 1.3.2
+seqSim reported a gzip file cut short ("unexpected end of file") only when the read that returned 0 bytes showed the error. zlib 1.3.2 raises it on the read that returns the last bytes and clears it before the next call, so with that zlib a truncated FASTA.gz was read as if it were complete and seqSim exited with 0. The error is now checked after every read, for the input and for a gzipped quality profile (`-qs`/`-qs2` profile files). With zlib 1.3.1 and earlier the behavior is unchanged: the run stops with "the input ... is truncated or corrupt".
+
+### Tests
+The test that creates the same genomes in another order copies the `.fai` files as well, so it no longer needs samtools (the Bioconda build has none).
+
 1.3.0
 -------------------------------------------------------------------------------------
 
