@@ -36,9 +36,11 @@ reads seqSim simulated with the built-in profile and error model:
   * on the NovaSeqs and the DNBSEQ-G400 the rates are lower in the first
     10-20 cycles, which the seqSim reads show only in part, so not all of it
     comes from the aligner missing indels near the read ends;
-  * the BGISEQ-500's first read has more insertions in its first and last
-    ten cycles;
-  * the AVITI's rates are nearly flat.
+  * on the BGISEQ-500, the first read has more insertions in its first and
+    last ten cycles, and both reads have more deletions, and the second more
+    insertions, in their last ten cycles;
+  * the AVITI's rates are low (about one event per million bases) and nearly
+    flat, except for a rise in the last ten cycles of the second read.
 
 Colors are reads (R1 blue, R2 orange). Line styles are sources: HG002 solid
 with filled points, seqSim reads dashed with open points, and the profile's

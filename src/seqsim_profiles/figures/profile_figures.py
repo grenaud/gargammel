@@ -403,7 +403,8 @@ def draw_rate_by_cycle(ax, reads, prof, obs, sim, rows):
     ax.set_title("substitution rate along the read", fontsize=9, loc="left")
     grid(ax)
     style(ax)
-    source_legend(ax, reads, (["obs", "sim"] if obs is not None else []) + ["exp"], loc="upper left")
+    source_legend(ax, reads, (["obs", "sim"] if obs is not None else []) + ["exp"],
+                  loc="upper left" if obs is not None else "best")
 
 
 def draw_calibration(ax, reads, obs, sim, rows, title=True, legend=True):
