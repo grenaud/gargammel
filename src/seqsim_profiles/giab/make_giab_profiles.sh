@@ -135,8 +135,12 @@ bait_align BGI5 ref/hs37d5.fa fastq/BGI5.R1.fq.gz fastq/BGI5.R2.fq.gz
 # 3. unclip.py: soft clips become ungapped matches, so that seqProf compares
 #    the clipped bases with the reference instead of skipping them;
 # 4. seqProf with --max-mm 1 (keep the error-dense reads, which are mostly the
-#    instrument's worst reads, not misplaced ones), otherwise its defaults
-#    (reported qualities, --qual-from overlap, --mapq 30, variation mask on).
+#    instrument's worst reads, not misplaced ones), --recal (each quality of
+#    each cycle replaced by the error rate measured for it, so that the
+#    simulated qualities are calibrated) and --no-ncalls (the N calls, which
+#    seqSim never writes, left out of the quality distributions), otherwise
+#    its defaults (--qual-from overlap, --mapq 30, variation mask on).  It
+#    also writes the error model, prof/SYSerrmodel.txt.
 profile(){ # profile SYS SOURCE.bam CONTIG REF BED
   local S=$1 SRCBAM=$2 CTG=$3 REF=$4 BED=$5
   if [ ! -s bams/$S.sel.bam.bai ]; then
@@ -156,7 +160,7 @@ profile(){ # profile SYS SOURCE.bam CONTIG REF BED
     samtools view -h bams/$S.sel.bam | python3 "$GIABDIR/unclip.py" \
       | samtools sort -@$((THREADS-1)) -T tmp/$S.u -o bams/$S.uc.bam -
   fi
-  "$SRC/seqProf" --max-mm 1 -r $REF -b $BED -o prof/$S bams/$S.uc.bam 2> prof/$S.log
+  "$SRC/seqProf" --max-mm 1 --recal --no-ncalls -r $REF -b $BED -o prof/$S bams/$S.uc.bam 2> prof/$S.log
 }
 G38=ref/GRCh38_GIABv3.fa
 [ -s $G38.sa ] || bwa index $G38
@@ -166,12 +170,12 @@ profile AVTI bams/AVTI.chr20.bam chr20 $G38 trusted_chr20.bed
 profile G400 bams/G400.bait.bam  chr20 $G38 trusted_chr20.bed
 profile BGI5 bams/BGI5.bait.bam  20    ref/hs37d5.fa trusted_20.grch37.bed
 
-# Only the "." rows go into src/seqsim_profiles.
-for r in R1 R2; do
-  grep -P '^\.\t' prof/NOV6$r.txt > prof/NovaSeq6000L151$r.txt
-  grep -P '^\.\t' prof/NOVX$r.txt > prof/NovaSeqXL150$r.txt
-  grep -P '^\.\t' prof/AVTI$r.txt > prof/AVITIL150$r.txt
-  grep -P '^\.\t' prof/BGI5$r.txt > prof/BGISEQ500L100$r.txt
-  grep -P '^\.\t' prof/G400$r.txt > prof/DNBSEQG400L150$r.txt
+# Only the "." rows of the profiles go into src/seqsim_profiles, with the
+# error models (a comment line naming the system added after the first line)
+for p in NOV6:NovaSeq6000L151 NOVX:NovaSeqXL150 AVTI:AVITIL150 BGI5:BGISEQ500L100 G400:DNBSEQG400L150; do
+  S=${p%%:*}; N=${p#*:}
+  for r in R1 R2; do grep -P '^\.\t' prof/$S$r.txt > prof/$N$r.txt; done
+  { head -n 1 prof/${S}errmodel.txt; echo "#$S: HG002, chr20, see src/seqsim_profiles/README.md"
+    tail -n +2 prof/${S}errmodel.txt; } > prof/${N}errmodel.txt
 done
-echo "Profiles in $W/prof; the indel rates are in the summaries prof/*.log (art_illumina rates line)."
+echo "Profiles and error models in $W/prof; the art_illumina indel rates (--art-errors, --sim art) are in the summaries prof/*.log (art_illumina rates line)."

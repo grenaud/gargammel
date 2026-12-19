@@ -468,7 +468,9 @@ sub usage
 	                                \t         art_illumina that needs no ART (the default whenever
 	                                \t         seqSim is built)
 	                                \t  art    adptSim, then ART's art_illumina (built with 'make art');
-	                                \t         given the same --seed it writes the same reads as seqsim
+	                                \t         given the same --seed it writes the same reads as seqsim,
+	                                \t         except where seqsim uses a measured error model (-ss NOV6,
+	                                \t         NOVX, AVTI, BGI5, G400, or --profile-prefix with an error model)
 
 	--threads [int]                 \tThreads seqSim uses to compress each output file (seqSim -t; not with --sim art).
 	                                \tIt also bounds how many fragSim/deamSim stages run at once: 1 runs them one after the
@@ -495,7 +497,9 @@ sub usage
 \t\t\t\t\t\t   MSv3 - MiSeq v3            (250bp)
 \t\t\t\t\t\t   NS50 - NextSeq 500 v2      (75bp)
 \t\t\t\t\t\t   Measured with seqProf on Genome in a Bottle HG002, with their
-\t\t\t\t\t\t   own indel rates (see src/seqsim_profiles/README.md):
+\t\t\t\t\t\t   measured error model (substitution types, indel rates and
+\t\t\t\t\t\t   lengths), which only --sim seqsim follows (see
+\t\t\t\t\t\t   src/seqsim_profiles/README.md):
 \t\t\t\t\t\t   NOV6 - NovaSeq 6000        (151bp)
 \t\t\t\t\t\t   NOVX - NovaSeq X           (150bp)
 \t\t\t\t\t\t   AVTI - Element AVITI       (150bp)
@@ -509,7 +513,8 @@ sub usage
 	                                \tsrc/seqProf -o [prefix] writes them. Both --sim choices take them
 	                                \t(art_illumina and seqSim -1/-2). The read length can be up to the
 	                                \tlength of the profiles, which it is by default if that is shorter
-	                                \tthan ".$readlength."bp.".
+	                                \tthan ".$readlength."bp. If [prefix]errmodel.txt (seqProf's error
+	                                \tmodel) exists, --sim seqsim uses it (seqSim --errmodel).".
 
 	  "\n\n".
   "\n\n".
@@ -696,9 +701,10 @@ my %ssmaxlen = ( "GA1"  =>  44, "GA2"  =>  75, "HS10" => 100, "HS20" => 100,
 # The systems whose profiles were measured with seqProf on Genome in a Bottle
 # data (src/seqsim_profiles/README.md) rather than taken from ART: their profile
 # files, and the indel rates (-ir -dr -ir2 -dr2) measured in the same data.
-# seqSim has them built in (-ss); art_illumina does not know them, so with
-# --sim art they are handed to it as -1/-2 files and explicit rates, which
-# gives the same reads as seqSim -ss for the same seed.
+# seqSim has them built in (-ss), with their measured error model; art_illumina
+# does not know them, so with --sim art they are handed to it as -1/-2 files and
+# explicit rates, which gives the same reads as seqSim -ss --art-errors for the
+# same seed (art_illumina's error model, not the measured one).
 my %seqprofsys = ( "NOV6" => [ "NovaSeq6000L151R1", "NovaSeq6000L151R2", "6.25e-06", "7.88e-06", "8.04e-06", "9.87e-06" ],
                    "NOVX" => [ "NovaSeqXL150R1",    "NovaSeqXL150R2",    "8.16e-06", "8.82e-06", "9.25e-06", "1.03e-05" ],
                    "AVTI" => [ "AVITIL150R1",       "AVITIL150R2",       "2.39e-06", "2.02e-06", "2.31e-06", "1.77e-06" ],
@@ -732,6 +738,22 @@ if( defined $profileprefix ){
 }
 if( !(defined $profileprefix) && ($ss eq "MinS") && !$se ){
   die "The MinS (MiniSeq) profile is single-end only, use -se\n";
+}
+# The measured error model (substitution types, indel rates and lengths): seqSim
+# has one built in for the systems above, and takes seqProf's
+# [prefix]errmodel.txt with --errmodel.  art_illumina has no such model.
+my $profileerrmodel;
+if( (defined $profileprefix) && (-e $profileprefix."errmodel.txt") ){
+  $profileerrmodel = $profileprefix."errmodel.txt";
+}
+if($sim eq "art"){
+  my $why = "art_illumina draws substitutions uniformly over the three other bases and 1bp indels; use --sim seqsim for it";
+  if( !(defined $profileprefix) && (exists $seqprofsys{$ss}) ){
+    warn "WARNING: with --sim art the reads do not follow the measured error model of ".$ss." (".$why."). They are those of seqSim -ss ".$ss." --art-errors.\n";
+  }
+  if(defined $profileerrmodel){
+    warn "WARNING: with --sim art the error model ".$profileerrmodel." is not used (".$why.")\n";
+  }
 }
 if( !(defined $profileprefix) && !(defined $rl) && ($readlength > $ssmaxlen{$ss}) ){
   # the default read length is longer than this system's reads: use theirs
@@ -2087,6 +2109,9 @@ print STDERR "Amplicons handed to art available here: ".$outputprefix."_a.fa.gz\
 #in the order adptSim and art take theirs, so that for the same --seed both
 #--sim choices give the same reads.
 my $cmdss  = "".shq($seqsimprog).seedArg("--adptseed").seedArg("--seed").qualityArgs($ss, @profilefiles)." ";
+if(defined $profileerrmodel){
+  $cmdss .= " --errmodel ".shq($profileerrmodel)." ";
+}
 $cmdss .= " -f ".shq($adapterF)." ";
 $cmdss .= " -s ".shq($adapterR)." ";
 if(!$se){

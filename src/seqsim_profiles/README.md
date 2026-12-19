@@ -103,9 +103,15 @@ the commands):
   the other reads), so misplaced or chimeric reads are probably among them,
   and nothing in the data tells them apart from bad reads.  Keeping them all
   favors no read; the default filter gives the other bound (below).
-  Otherwise seqProf's defaults: reported
-  qualities, `--qual-from overlap`, MAPQ 30, variation mask on.  The files
-  hold the `.` rows of its output.
+* seqProf ran with `--recal`: each quality of each cycle is replaced by the
+  error rate measured for it (values the data do not contradict are kept),
+  so that the qualities of the simulated reads are calibrated; and with
+  `--no-ncalls`: the N calls (at most 0.11% of the bases, at the lowest
+  quality) are left out of the quality distributions, as seqSim never
+  writes an N and would turn their qualities into substitutions.
+  Otherwise seqProf's defaults: `--qual-from overlap`, MAPQ 30, variation
+  mask on.  The profile files hold the `.` rows of its output, the error
+  model files its `[prefix]errmodel.txt`.
 
 The trusted regions are the parts of chr20 where the GIAB v5.0q benchmark
 calls HG002 homozygous for the reference: the small-variant benchmark regions
@@ -117,16 +123,31 @@ trusted regions were made the same way from the GRCh37 version of the v5.0q
 benchmark (55.8 Mb of chromosome 20).
 
 What was measured, per base, on the trusted bases (first read / second read;
+mean quality as reported by the instrument and as calibrated in the profile;
 the indel columns are the rates art_illumina needs to reproduce the inserted
-and deleted bases per base, i.e. the `-ir`/`-ir2` and `-dr`/`-dr2` defaults):
+and deleted bases per base, i.e. the `-ir`/`-ir2` and `-dr`/`-dr2` defaults
+with `--art-errors`):
 
-| -ss  | reads used    | mean quality  | substitutions     | predicted by the qualities | insertions (-ir)    | deletions (-dr)     |
-|------|---------------|---------------|-------------------|----------------------------|---------------------|---------------------|
-| NOV6 | 7.20M / 7.20M | 35.86 / 35.48 | 0.00334 / 0.00614 | 0.00222 / 0.00301          | 6.25e-6 / 8.04e-6   | 7.88e-6 / 9.87e-6   |
-| NOVX | 4.35M / 4.35M | 38.82 / 38.75 | 0.00285 / 0.00401 | 0.00197 / 0.00227          | 8.16e-6 / 9.25e-6   | 8.82e-6 / 1.03e-5   |
-| AVTI | 15.8M / 15.8M | 43.72 / 42.79 | 0.00080 / 0.00181 | 0.00063 / 0.00153          | 2.39e-6 / 2.31e-6   | 2.02e-6 / 1.77e-6   |
-| BGI5 | 8.21M / 8.21M | 34.73 / 33.99 | 0.00330 / 0.00358 | 0.00261 / 0.00410          | 6.37e-6 / 4.32e-6   | 3.71e-6 / 4.76e-6   |
-| G400 | 2.69M / 2.69M | 34.75 / 33.16 | 0.00404 / 0.0105  | 0.00297 / 0.00901          | 1.73e-5 / 2.48e-5   | 2.61e-5 / 3.3e-5    |
+| -ss  | reads used    | mean quality, reported | mean quality, profile | substitutions     | predicted by the reported qualities | insertions (-ir)    | deletions (-dr)     |
+|------|---------------|---------------|---------------|-------------------|----------------------------|---------------------|---------------------|
+| NOV6 | 7.20M / 7.20M | 35.86 / 35.48 | 34.49 / 31.31 | 0.00334 / 0.00614 | 0.00222 / 0.00301          | 6.25e-6 / 8.04e-6   | 7.88e-6 / 9.87e-6   |
+| NOVX | 4.35M / 4.35M | 38.82 / 38.75 | 36.17 / 34.67 | 0.00285 / 0.00401 | 0.00197 / 0.00227          | 8.16e-6 / 9.25e-6   | 8.82e-6 / 1.03e-5   |
+| AVTI | 15.8M / 15.8M | 43.72 / 42.79 | 39.92 / 38.16 | 0.00080 / 0.00181 | 0.00063 / 0.00153          | 2.39e-6 / 2.31e-6   | 2.02e-6 / 1.77e-6   |
+| BGI5 | 8.21M / 8.21M | 34.73 / 33.99 | 35.12 / 35.70 | 0.00330 / 0.00358 | 0.00261 / 0.00410          | 6.37e-6 / 4.32e-6   | 3.71e-6 / 4.76e-6   |
+| G400 | 2.69M / 2.69M | 34.75 / 33.16 | 34.28 / 30.20 | 0.00404 / 0.0105  | 0.00297 / 0.00901          | 1.73e-5 / 2.48e-5   | 2.61e-5 / 3.3e-5    |
+
+The error models (below) count the same indels as events: per base and with
+their mean length, on the first / second read,
+
+| -ss  | insertion events        | mean length | deletion events         | mean length |
+|------|-------------------------|-------------|-------------------------|-------------|
+| NOV6 | 3.11e-6 / 3.90e-6       | 2.01 / 2.06 | 5.21e-6 / 6.25e-6       | 1.51 / 1.58 |
+| NOVX | 4.49e-6 / 5.04e-6       | 1.82 / 1.84 | 6.01e-6 / 6.52e-6       | 1.47 / 1.57 |
+| AVTI | 6.64e-7 / 9.91e-7       | 3.61 / 2.33 | 6.56e-7 / 9.99e-7       | 3.07 / 1.78 |
+| BGI5 | 3.91e-6 / 2.16e-6       | 1.63 / 2.00 | 1.82e-6 / 2.84e-6       | 2.03 / 1.68 |
+| G400 | 1.36e-5 / 1.70e-5       | 1.28 / 1.47 | 1.67e-5 / 2.01e-5       | 1.57 / 1.64 |
+
+(1 bp events are 42-86% of them; the AVITI has the most long ones).
 
 Counting every base of every read matters for the substitutions: a first
 version of these profiles, which skipped soft-clipped bases and the reads
@@ -151,21 +172,37 @@ qualities are 0.3-6.5 Q above the measured error rate (most on the AVITI,
 whose Q45 bases err as Q38.6-40 when every read is counted).  Without the
 0.3-1.2% of error-dense reads they range from 2 Q over-confident to 3 Q
 under-confident, so most of the miscalibration sits in a small set of reads
-whose high qualities are wrong.  The profiles keep the qualities as reported (as
-ART's do).  seqSim draws a substitution with the probability a quality
-states, N calls' qualities included (seqProf does not count N calls as
-substitutions), so reads simulated with these profiles carry 50-86% of the
-measured substitution rate on the NovaSeqs and the DNBSEQ-G400 and 108-139%
-on the AVITI and the BGISEQ-500 (first read / second read: NOV6 0.0023 /
-0.0031, NOVX 0.0022 / 0.0026, AVTI 0.00095 / 0.0019, BGI5 0.0036 / 0.0050,
-G400 0.0030 / 0.0090).  `seqProf --recal` makes a profile whose qualities
-follow the measured rates instead.  The NovaSeq qualities are binned (2, mostly on N
+whose high qualities are wrong.  Unlike ART's, these profiles do not keep
+the qualities as reported: `--recal` gives them the measured error rates, so
+that a simulated base of quality Q is wrong with probability 10^(-Q/10), and
+`--no-ncalls` keeps the N calls' qualities out of them (with the reported
+qualities, N calls included, simulated reads carried 50-86% of the measured
+substitution rate on the NovaSeqs and the DNBSEQ-G400 and 108-139% on the
+AVITI and the BGISEQ-500).  The NovaSeq qualities are binned (2, mostly on N
 calls, 11, 25, 37 on the 6000; 9, 24, 40 on the X, with 0 for N calls); the
 others are not (1 to 45 on the AVITI, 4 to 38 on the BGISEQ-500, 2 to 40 on
-the DNBSEQ-G400).
+the DNBSEQ-G400).  Recalibrated, one reported value becomes different
+qualities at different cycles (on the NovaSeq 6000's first read, the highest
+quality of a cycle, the reported Q37, is anything from Q29 to Q39).
 
-The measured indel rates are the defaults of
-`seqSim -ss NOV6|NOVX|AVTI|BGI5|G400`: 11 to 23 times lower than
+Checked by simulation: 1.5 million pairs per system, from fragments of
+300-500 bp of chr20 (GRCh38), simulated with `seqSim -ss SYS` (profile and
+error model), aligned and profiled the same way as the real reads (bwa mem,
+`unclip.py`, `seqProf --max-mm 1`; but no pair selection or duplicates, and
+the BGISEQ-500's reads on GRCh38, not GRCh37), carry 100-104% of the measured
+substitution rate, each of the 12 substitution types at 99-105% of its
+measured rate (per reference base), qualities within 0.02-0.13 Q of the
+error rate measured for them (base-weighted, over the quality values with at
+least 20 errors; the instruments' reported qualities: 0.7-6.5 Q, as an absolute difference), and
+89-101% of the measured insertion and deletion event rates (80-81% on the
+AVITI's first read, from about 100 simulated events of each kind), with length
+distributions close to the measured ones (mean lengths within 15%).  The aligner misses some of the
+simulated indels, as it must miss some of the real ones, so the true
+indel rates are probably up to about 10% higher than the measured ones.
+
+The measured rates of inserted and deleted bases are the art_illumina indel
+rates of `seqSim -ss NOV6|NOVX|AVTI|BGI5|G400 --art-errors` (and of
+`gargammel.pl --sim art`): 11 to 23 times lower than
 art_illumina's fixed defaults on the NovaSeqs, 14 to 48 times lower on the
 BGISEQ-500, 4 to 7 times lower on the DNBSEQ-G400 and 38 to 130 times lower
 on the AVITI (ART's were estimated on 35 bp reads of 2010).  They are those
@@ -176,9 +213,47 @@ The substitutions of these runs are not uniform over the three other bases
 (on the NovaSeq 6000, for instance, C>A, T>A, G>T, T>G and A>C dominate; C>T
 and G>A are rare; on the BGISEQ-500 the second read's errors fall mostly on a
 reference A, A>G most of all; on the DNBSEQ-G400, C>G and G>C stand out, with
-T>A and, on the second read, G>A), and ART's model, which seqSim follows,
-draws them uniformly: the qualities, and so the substitution rate along the
-read, are reproduced, the substitution spectrum is not.
+T>A and, on the second read, G>A).  ART's model draws them uniformly: the
+qualities, and so the substitution rate along the read, are reproduced, the
+substitution spectrum is not.  So each of the five systems also has an error
+model, which seqSim uses by default (`--art-errors` turns it off).
+
+Error models
+------------
+
+`<profile>errmodel.txt` (`NovaSeq6000L151errmodel.txt`,
+`NovaSeqXL150errmodel.txt`, `AVITIL150errmodel.txt`,
+`BGISEQ500L100errmodel.txt`, `DNBSEQG400L150errmodel.txt`) is the error model
+of the system, in the format seqProf writes as `[prefix]errmodel.txt` and
+`seqSim --errmodel` reads; it is embedded like the profiles, named in the sixth
+column of `seqSim --profiles` and printed by `seqSim --dumpprofile`.  For each
+read (R1, R2), tab-separated:
+
+    length  R1  <profile length>
+    bases   R1  <A> <C> <G> <T>     reference bases compared (the denominators)
+    subst   R1  <A>C> <A>G> <A>T> <C>A> <C>G> <C>T> <G>A> <G>C> <G>T> <T>A> <T>C> <T>G>
+    ins     R1  <length> <events> ...  insertion events by length
+    del     R1  <length> <events> ...  deletion events by length
+
+after a first line `#seqSim error model 1`; `#` lines are comments, the order
+of the lines is free, and keys seqSim does not know are skipped.  Everything
+is counted in sequencing orientation.
+
+seqSim uses it this way (the qualities still come from the profile):
+
+* a base of quality Q whose template base is `a` is wrong with probability
+  f_a x 10^(-Q/10), with f_a = (errors on `a` / bases `a`) / (all errors / all
+  bases), so that over the measured base composition a quality means the
+  error rate it states; the wrong base is `b` in proportion to `a>b`;
+* the number of insertion events, and of deletion events, in a read is
+  binomial with the measured rate of events per base (events / all bases),
+  their lengths are drawn from the `ins` and `del` histograms, and their
+  positions are uniform along the read, without overlaps.  `-ir`/`-dr`/
+  `-ir2`/`-dr2` replace the event rates, `--noindel` sets them to 0.
+
+The five files here are the models seqProf wrote for the same reads as the
+profiles (`giab/make_giab_profiles.sh`), with a comment line naming the
+system added after the first line.
 
 These five profiles are not ART's: they were made for gargammel, from
 public data, and are distributed with it under its license.

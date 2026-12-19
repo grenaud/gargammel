@@ -1,0 +1,18 @@
+#seqSim error model 1
+#BGI5: HG002, chr20, see src/seqsim_profiles/README.md
+#written by seqProf from the reads of the profile length (R1 100 bp, R2 100 bp)
+#command line: seqProf -r ref/hs37d5.fa -b bgi/trusted_chr20.grch37.bed --max-mm 1 --recal --no-ncalls -o prof/em/BGI5.recal e2e/BGI5/BGI5.local.uc.bam
+#counts summed over cycles, in sequencing orientation (reverse-strand reads complemented)
+#bases: trusted reference bases compared (base calls other than N) for reference A C G T
+#subst: mismatches reference>read A>C A>G A>T C>A C>G C>T G>A G>C G>T T>A T>C T>G
+#ins/del: event length, number of events (only lengths seen)
+length	R1	100
+bases	R1	217483141	177375633	178306159	217453262
+subst	R1	273115	353902	283227	151855	245936	228350	86851	163163	105600	157213	293884	267705
+ins	R1	1	2272	2	397	3	129	4	155	5	44	6	36	7	25	8	14	9	5	10	3	11	1	12	7	13	2	14	1	15	1	20	1
+del	R1	1	797	2	342	3	106	4	104	5	36	6	14	7	15	8	7	9	7	10	4	11	2	12	1	14	2	18	1	28	1	35	1	44	1
+length	R2	100
+bases	R2	216314513	178056015	177806610	218512115
+subst	R2	443097	735548	368815	68890	113472	91321	128032	173145	119377	93045	231658	263389
+ins	R2	1	1054	2	316	3	108	4	120	5	15	6	31	7	6	8	22	9	6	10	9	11	3	12	9	13	3	14	1	16	3	17	1	20	1	22	1
+del	R2	1	1536	2	428	3	112	4	80	5	29	6	19	7	7	8	12	9	2	10	4	11	2	12	4	13	3	15	2	17	1	18	1	19	1	25	1	39	1

@@ -1,0 +1,18 @@
+#seqSim error model 1
+#NOV6: HG002, chr20, see src/seqsim_profiles/README.md
+#written by seqProf from the reads of the profile length (R1 151 bp, R2 151 bp)
+#command line: seqProf -r ref/GRCh38_GIABv3.fa -b beds/trusted_chr20_giab.final.bed --max-mm 1 --recal --no-ncalls -o prof/em/NOV6.recal e2e/NOV6/NOV6.local.uc.bam
+#counts summed over cycles, in sequencing orientation (reverse-strand reads complemented)
+#bases: trusted reference bases compared (base calls other than N) for reference A C G T
+#subst: mismatches reference>read A>C A>G A>T C>A C>G C>T G>A G>C G>T T>A T>C T>G
+#ins/del: event length, number of events (only lengths seen)
+length	R1	151
+bases	R1	288934559	232419138	233567937	290116689
+subst	R1	271004	141695	173686	623889	173413	47496	106215	150700	454877	828603	75850	438003
+ins	R1	1	2164	2	473	3	128	4	239	5	61	6	45	7	14	8	45	9	5	10	19	11	6	12	23	13	2	14	2	15	6	16	3	17	5	18	2	20	1	21	1	22	2	24	2	25	1
+del	R1	1	4243	2	758	3	161	4	117	5	37	6	35	7	16	8	15	9	15	10	15	11	5	12	2	13	1	14	5	15	1	16	1	17	1	18	1	19	1	20	1	22	1	24	1	25	1	32	1	33	1	35	1	37	1	38	1	47	1	53	1
+length	R2	151
+bases	R2	289959645	232902115	232749585	288882138
+subst	R2	772830	283641	398225	1032878	278102	70203	182145	280323	712078	1333542	93608	976924
+ins	R2	1	2558	2	713	3	177	4	333	5	68	6	42	7	21	8	71	9	6	10	26	11	5	12	26	13	4	15	9	16	3	17	4	18	2	19	1	20	5	22	1	27	1	30	1	32	1
+del	R2	1	4976	2	923	3	249	4	187	5	56	6	36	7	21	8	19	9	4	10	7	11	2	12	11	13	6	14	5	15	2	16	5	17	3	18	3	19	1	20	2	22	1	23	1	24	1	26	1	30	1	32	1	34	1	39	1	40	1	45	1	49	1	52	2	54	1
