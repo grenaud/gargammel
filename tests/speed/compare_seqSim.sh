@@ -12,7 +12,7 @@
 #   --tools [dir]   Where fragSim and adptSim are, to make the inputs (default:
 #                   the directory of the BASELINE binary)
 #   --genome [fa]   The genome the fragments are cut from (default: the hg38
-#                   chr21 of the test data if it is there, else a random one)
+#                   chr21 in testdata/chr21.fa if it is there, else a random one)
 #   --seeds "s..."  Seeds to run every configuration with (default: 5 seeds)
 #   --quick         A smaller matrix (for a fast check while working)
 #   --keep          Keep the working directory
@@ -64,7 +64,7 @@ for t in fragSim adptSim; do
     [ -x "$TOOLS/$t" ] || { echo "$TOOLS/$t is missing (see --tools)" >&2; exit 2; }
 done
 if [ -z "$GENOME" ]; then
-    for g in /net/kvasir/pool/projects1/MAAG/PrimateProteins/gargammel/testdata/chr21.fa; do
+    for g in "$GARGDIR/testdata/chr21.fa"; do
 	[ -f "$g" ] && GENOME="$g"
     done
 fi

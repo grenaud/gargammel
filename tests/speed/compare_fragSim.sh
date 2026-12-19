@@ -15,7 +15,8 @@
 #                  or /tmp); removed at the end unless KEEP=1
 # environment:
 #   TESTDATA  directory with chr21.fa (+ .fai) and chr21.fa.gz for the
-#             large-genome cases; skipped if absent
+#             large-genome cases (default: testdata at the top of the repository);
+#             skipped if absent
 #   SEEDS     seeds to use (default "1 7 42 1234 99999")
 #   QUICK=1   fewer and smaller cases
 #
@@ -48,7 +49,7 @@ done
 
 SCRIPTDIR=$(cd "$(dirname "$0")" && pwd)
 GARGDIR=$(cd "$SCRIPTDIR/../.." && pwd)
-TESTDATA=${TESTDATA:-/net/kvasir/pool/projects1/MAAG/PrimateProteins/gargammel/testdata}
+TESTDATA=${TESTDATA:-$GARGDIR/testdata}
 SEEDS=${SEEDS:-"1 7 42 1234 99999"}
 QUICK=${QUICK:-0}
 

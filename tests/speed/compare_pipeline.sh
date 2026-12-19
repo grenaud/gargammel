@@ -19,7 +19,7 @@
 # Environment: SEEDS (default "1 42 999 31337 2147483647"), TIMEOUT (seconds
 # a run may take, default 600), CHR21 (a fasta
 # whose start is cut into the test genomes, default the hg38 chr21 of the
-# test data if it is there, random sequence otherwise), ONLY (a regular
+# repository (testdata/chr21.fa) if it is there, random sequence otherwise), ONLY (a regular
 # expression: run only the cases whose name matches it), NICE (default
 # "nice -n 19").
 #
@@ -40,7 +40,7 @@ SEEDS=${SEEDS:-"1 42 999 31337 2147483647"}
 NICE=${NICE:-"nice -n 19"}
 ONLY=${ONLY:-}
 TIMEOUT=${TIMEOUT:-600}
-CHR21=${CHR21:-/net/kvasir/pool/projects1/MAAG/PrimateProteins/gargammel/testdata/chr21.fa}
+CHR21=${CHR21:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/testdata/chr21.fa}
 
 for t in "$NEW" "$BASE"; do
     for p in gargammel.pl src/fragSim src/deamSim src/seqSim; do

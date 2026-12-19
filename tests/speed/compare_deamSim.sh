@@ -18,8 +18,8 @@
 #   FRAGSIM   fragSim used to make the input fragments (default: the one next
 #             to the baseline deamSim)
 #   REF       reference the fragments come from; it should have soft-masked
-#             (lowercase) bases and N runs (default: hg38 chr21 of the test
-#             data, or a random reference made here if it is missing)
+#             (lowercase) bases and N runs (default: testdata/chr21.fa at the top of
+#             the repository, or a random reference made here if it is missing)
 #   NFRAG     number of fragments of the main inputs (default 20000)
 #   SEEDS     seeds used for every configuration (default "1 2 3 17 4242")
 #
@@ -36,7 +36,7 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
-GARG=/net/kvasir/pool/projects1/MAAG/PrimateProteins/gargammel
+GARG=$REPO
 BASELINE_BIN=${BASELINE_BIN:-$GARG/baseline_bin}
 
 NEW=$(readlink -f "${1:-$REPO/src/deamSim}")

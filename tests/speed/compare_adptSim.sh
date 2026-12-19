@@ -13,7 +13,7 @@
 #
 # The BAM input for -bs/-bp is made with the fragSim found next to the baseline
 # binary (or in $FRAGSIM); without one those cases are skipped, and said so.
-# The fragments are cut from $CHR (default: the hg38 chr21 of the test data),
+# The fragments are cut from $CHR (default: testdata/chr21.fa at the top of the repository),
 # or from a sequence generated with awk if that file does not exist.
 #
 # Both binaries are run with the same argv[0] ("adptSim", through exec -a), as
@@ -38,7 +38,7 @@ else
 fi
 W=$(readlink -f "$W")
 
-CHR=${CHR:-/net/kvasir/pool/projects1/MAAG/PrimateProteins/gargammel/testdata/chr21.fa}
+CHR=${CHR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/testdata/chr21.fa}
 FRAGSIM=${FRAGSIM:-$(dirname "$BASE")/fragSim}
 
 NICE="nice -n 19"
