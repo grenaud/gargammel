@@ -49,6 +49,12 @@ needs no perl. After changing a profile, regenerate it with
 `seqSim --dumpprofile [name]` prints an embedded profile back, and the test
 suite checks that every one of them matches its file here.
 
+`figures/` has a figure of every profile: its qualities, substitution
+matrices and substitution rate along the read and, for the five systems
+measured with seqProf, the same observed in HG002 and in reads seqSim
+simulated, with the quality calibration and the insertion and deletion
+lengths and rates (`figures/README.md`).
+
 
 Profiles measured with seqProf: NovaSeq 6000, NovaSeq X, Element AVITI, BGISEQ-500 and DNBSEQ-G400
 -----------------------------------------------------------------------------------------------------

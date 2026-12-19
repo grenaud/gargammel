@@ -1,0 +1,92 @@
+seqProf summary
+  input files:                 1
+  trusted regions:             75060 BED lines, 55905553 bp after merging and clipping to the contigs
+  records read:                3000000
+  reads passing the filters:   2715573
+  reads skipped:
+    mapping quality below --mapq                    129311
+    no aligned base in a trusted region             155116
+  reads with hard clips (kept, clipped cycles not counted): 0
+  reads with soft clips: 0, soft-clipped bases (never counted as errors): 0
+  aligned bases in trusted regions:      261374538
+    at masked sites (likely variants):   30 (3 of 55304894 covered trusted sites masked)
+
+R1: 1357875 reads passed the filters, 1 distinct length(s)
+  profile length: 100 (most common); reads used: 1357875; dropped: 0 shorter, 0 longer
+  profile written to validate/BGI5/profR1.txt
+  mean quality: 35.12
+  trusted bases compared: 130703930, N calls: 0
+  substitution rate: 0.00339 (the qualities predict 0.00338)
+  by type (per reference base):
+    A>C 0.00129  A>G 0.00168  A>T 0.00133  C>A 0.000867  C>G 0.00141  C>T 0.00133
+    G>A 0.000502  G>C 0.000933  G>T 0.000601  T>A 0.000745  T>C 0.00138  T>G 0.00126
+  insertions: 5.61e-06 per base (494 events, 733 bases); deletions: 3.5e-06 per base (238 events, 458 bases)
+  insertion events: 494, mean length 1.48 bp; deletion events: 238, mean length 1.92 bp
+  art_illumina rates that reproduce them for 100 bp reads: -ir 5.61e-06 -dr 3.5e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    32.00   0.0011
+                         11-20    34.24   0.000853
+                         21-30    35.81   0.00102
+                         31-40    37.26   0.00158
+                         41-50    38.82   0.00204
+                         51-60    37.69   0.00343
+                         61-70    37.27   0.00423
+                         71-80    34.90   0.00512
+                         81-90    32.97   0.00632
+                        91-100    30.28   0.00818
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 2 ->  2.0 (52393)   Q 3 ->  3.0 (123102)   Q 4 ->  4.0 (99408)   Q 5 ->  5.0 (133987)
+    Q 6 ->  6.0 (135767)   Q 7 ->  7.0 (128217)   Q 8 ->  8.0 (122333)   Q 9 ->  9.0 (152337)
+    Q10 -> 10.0 (158411)   Q11 -> 11.0 (167387)   Q12 -> 12.0 (160981)   Q13 -> 13.0 (198161)
+    Q14 -> 14.0 (260188)   Q15 -> 14.9 (269964)   Q16 -> 16.0 (266479)   Q17 -> 17.0 (342502)
+    Q18 -> 17.9 (414917)   Q19 -> 19.0 (445407)   Q20 -> 20.0 (536627)   Q21 -> 21.0 (531990)
+    Q22 -> 22.0 (778026)   Q23 -> 22.9 (889057)   Q24 -> 24.0 (872547)   Q25 -> 25.0 (1369956)
+    Q26 -> 25.9 (1388287)   Q27 -> 26.9 (1533544)   Q28 -> 28.0 (2251347)   Q29 -> 29.0 (2232936)
+    Q30 -> 29.9 (3268936)   Q31 -> 30.9 (4882262)   Q32 -> 32.0 (6611646)   Q33 -> 33.1 (8377167)
+    Q34 -> 34.0 (8618747)   Q35 -> 35.0 (14023452)   Q36 -> 36.0 (6630258)   Q37 -> 37.1 (13131656)
+    Q38 -> 38.0 (11957887)   Q39 -> 39.2 (5084122)   Q40 -> 40.1 (10113567)   Q41 -> 40.7 (9646995)
+    Q42 -> 41.8 (7765723)   Q43 -> 43.3 (3075631)   Q44 -> 44.9 (1372584)   Q48 -> 47.0 (126615)
+
+R2: 1357698 reads passed the filters, 1 distinct length(s)
+  profile length: 100 (most common); reads used: 1357698; dropped: 0 shorter, 0 longer
+  profile written to validate/BGI5/profR2.txt
+  mean quality: 35.70
+  trusted bases compared: 130670578, N calls: 0
+  substitution rate: 0.00363 (the qualities predict 0.0036)
+  by type (per reference base):
+    A>C 0.00206  A>G 0.00341  A>T 0.00171  C>A 0.000382  C>G 0.000632  C>T 0.00052
+    G>A 0.000728  G>C 0.000976  G>T 0.000678  T>A 0.000425  T>C 0.00107  T>G 0.00121
+  insertions: 3.73e-06 per base (252 events, 487 bases); deletions: 4.59e-06 per base (362 events, 600 bases)
+  insertion events: 252, mean length 1.93 bp; deletion events: 362, mean length 1.66 bp
+  art_illumina rates that reproduce them for 100 bp reads: -ir2 3.73e-06 -dr2 4.59e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    29.77   0.00189
+                         11-20    31.94   0.00177
+                         21-30    33.77   0.00173
+                         31-40    35.57   0.00202
+                         41-50    38.90   0.00232
+                         51-60    39.95   0.0032
+                         61-70    39.53   0.00377
+                         71-80    38.45   0.00459
+                         81-90    36.21   0.00609
+                        91-100    32.86   0.0089
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 3 ->  3.0 (58616)   Q 4 ->  4.0 (200333)   Q 5 ->  5.0 (119440)   Q 6 ->  5.9 (212283)
+    Q 7 ->  6.9 (161843)   Q 8 ->  8.0 (160895)   Q 9 ->  9.0 (215312)   Q10 ->  9.9 (212446)
+    Q11 -> 11.0 (223245)   Q12 -> 12.0 (196695)   Q13 -> 13.0 (319164)   Q14 -> 14.0 (235236)
+    Q15 -> 15.0 (343648)   Q16 -> 16.0 (411243)   Q17 -> 17.0 (296888)   Q18 -> 17.9 (351539)
+    Q19 -> 19.0 (569694)   Q20 -> 20.0 (402232)   Q21 -> 20.9 (550972)   Q22 -> 22.0 (647319)
+    Q23 -> 23.0 (719282)   Q24 -> 24.1 (699952)   Q25 -> 24.8 (874023)   Q26 -> 25.9 (671131)
+    Q27 -> 26.9 (1848807)   Q28 -> 28.0 (1788313)   Q29 -> 28.9 (3499808)   Q30 -> 29.9 (5779572)
+    Q31 -> 31.0 (6638352)   Q32 -> 32.0 (7842361)   Q33 -> 32.9 (8356626)   Q34 -> 33.8 (6530170)
+    Q35 -> 35.0 (8708679)   Q36 -> 35.8 (9246763)   Q37 -> 37.1 (4195453)   Q38 -> 38.0 (7609465)
+    Q39 -> 38.8 (6958079)   Q40 -> 40.0 (5025811)   Q41 -> 41.0 (8569963)   Q42 -> 41.8 (5885237)
+    Q43 -> 43.0 (10871875)   Q44 -> 44.2 (8998079)   Q45 -> 45.2 (3014433)   Q46 -> 45.9 (333560)
+    Q47 -> 44.1 (114588)
+
+statistics written to validate/BGI5/prof.stats.tsv
+error model written to validate/BGI5/proferrmodel.txt
+
+To simulate with this profile (ART's substitutions come from the qualities; its
+indels are uniform along the read at the per-base rates below):
+  art_illumina -1 validate/BGI5/profR1.txt -2 validate/BGI5/profR2.txt -ir 5.61e-06 -dr 3.5e-06 -ir2 3.73e-06 -dr2 4.59e-06 -l [read length] ...

@@ -802,7 +802,10 @@ hands it the profile files and the rates, and warns that the reads do not
 follow the measured error model; they are those of `seqSim -ss X --art-errors`.
 
 The data, the trusted regions, the full statistics and the commands are in
-`src/seqsim_profiles/README.md` and `src/seqsim_profiles/giab/`. Real runs
+`src/seqsim_profiles/README.md` and `src/seqsim_profiles/giab/`; figures of
+every built-in profile (qualities, substitution matrices and rates along the
+read, and for these five systems the calibration and the indels, observed and
+simulated) are in `src/seqsim_profiles/figures/`. Real runs
 have a skewed substitution spectrum (on the NovaSeq 6000, C>A, T>A, G>T, T>G
 and A>C dominate; on the BGISEQ-500, errors on a reference A, A>G most of all,
 on the second read; on the DNBSEQ-G400, C>G and G>C), which the error model

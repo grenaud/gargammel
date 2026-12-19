@@ -1,0 +1,103 @@
+seqProf summary
+  input files:                 1
+  trusted regions:             75060 BED lines, 55905553 bp after merging and clipping to the contigs
+  records read:                5706857
+  reads passing the filters:   5382792
+  reads skipped:
+    supplementary alignment                         11085
+    duplicate (flag 0x400)                          31722
+    mapping quality below --mapq                    63207
+    no aligned base in a trusted region             218051
+  reads with hard clips (kept, clipped cycles not counted): 0
+  reads with soft clips: 0, soft-clipped bases (never counted as errors): 0
+  aligned bases in trusted regions:      777940111
+    at masked sites (likely variants):   125401 (8758 of 50880623 covered trusted sites masked)
+
+R1: 2691569 reads passed the filters, 1 distinct length(s)
+  profile length: 150 (most common); reads used: 2691569; dropped: 0 shorter, 0 longer
+  --recal: 33 reported quality value(s) recalibrated over all cycles; 5055 (cycle, quality) cell(s) with data written with a different quality
+  profile written to prof/em/G400.recalR1.txt (recalibrated qualities, N calls left out)
+  mean quality: 34.75
+  trusted bases compared: 388884418, N calls: 0
+  substitution rate: 0.00404 (the qualities predict 0.00297)
+  by type (per reference base):
+    A>C 0.001  A>G 0.00144  A>T 0.00152  C>A 0.000769  C>G 0.00229  C>T 0.000716
+    G>A 0.00129  G>C 0.00235  G>T 0.000857  T>A 0.00256  T>C 0.000608  T>G 0.000791
+  insertions: 1.73e-05 per base (5275 events, 6745 bases); deletions: 2.62e-05 per base (6476 events, 10182 bases)
+  insertion events: 5275, mean length 1.28 bp; deletion events: 6476, mean length 1.57 bp
+  art_illumina rates that reproduce them for 150 bp reads: -ir 1.73e-05 -dr 2.61e-05
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    35.31   0.0029
+                         11-20    35.29   0.00269
+                         21-30    35.28   0.00237
+                         31-40    35.23   0.00241
+                         41-50    35.18   0.00247
+                         51-60    35.11   0.00259
+                         61-70    35.02   0.00278
+                         71-80    34.93   0.00306
+                         81-90    34.81   0.00344
+                        91-100    34.68   0.00388
+                       101-110    34.51   0.00457
+                       111-120    34.31   0.00534
+                       121-130    34.11   0.00616
+                       131-140    33.89   0.00727
+                       141-150    33.63   0.00871
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 2 ->  3.6 (298820)   Q 3 ->  4.0 (256872)   Q 4 ->  4.4 (256209)   Q 5 ->  5.0 (299957)
+    Q 6 ->  5.6 (243424)   Q 7 ->  6.1 (319810)   Q 8 ->  6.6 (344225)   Q 9 ->  7.2 (326875)
+    Q10 ->  7.7 (392418)   Q11 ->  8.3 (437932)   Q12 ->  8.7 (486448)   Q13 ->  9.7 (578692)
+    Q14 -> 10.2 (772193)   Q15 -> 11.1 (820867)   Q16 -> 12.1 (724662)   Q17 -> 13.0 (709875)
+    Q18 -> 14.0 (818712)   Q19 -> 14.6 (969198)   Q20 -> 15.8 (1055706)   Q21 -> 15.9 (913620)
+    Q22 -> 17.4 (1258268)   Q23 -> 18.1 (1602636)   Q24 -> 19.1 (1730556)   Q25 -> 20.5 (1545235)
+    Q26 -> 21.3 (2284195)   Q27 -> 22.6 (2636696)   Q28 -> 23.9 (2956872)   Q29 -> 25.2 (3182926)
+    Q30 -> 27.0 (5594222)   Q31 -> 29.0 (5515223)   Q32 -> 31.1 (10283205)   Q33 -> 33.1 (20224085)
+    Q34 -> 34.3 (58711969)   Q35 -> 34.4 (78089815)   Q36 -> 36.2 (44219923)   Q37 -> 35.5 (50000026)
+    Q38 -> 36.5 (36137538)   Q39 -> 34.7 (45978743)   Q40 -> 33.2 (5905770)
+
+R2: 2691223 reads passed the filters, 1 distinct length(s)
+  profile length: 150 (most common); reads used: 2691223; dropped: 0 shorter, 0 longer
+  --recal: 36 reported quality value(s) recalibrated over all cycles; 3942 (cycle, quality) cell(s) with data written with a different quality
+  profile written to prof/em/G400.recalR2.txt (recalibrated qualities, N calls left out)
+  mean quality: 33.16
+  trusted bases compared: 388930292, N calls: 0
+  substitution rate: 0.0105 (the qualities predict 0.00901)
+  by type (per reference base):
+    A>C 0.00187  A>G 0.00257  A>T 0.00334  C>A 0.00419  C>G 0.0075  C>T 0.00226
+    G>A 0.00586  G>C 0.00525  G>T 0.00229  T>A 0.00565  T>C 0.00112  T>G 0.00135
+  insertions: 2.48e-05 per base (6594 events, 9664 bases); deletions: 3.3e-05 per base (7817 events, 12847 bases)
+  insertion events: 6594, mean length 1.47 bp; deletion events: 7817, mean length 1.64 bp
+  art_illumina rates that reproduce them for 150 bp reads: -ir2 2.48e-05 -dr2 3.3e-05
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    35.04   0.00365
+                         11-20    34.85   0.00325
+                         21-30    34.69   0.00323
+                         31-40    34.52   0.00341
+                         41-50    34.32   0.00366
+                         51-60    34.09   0.00409
+                         61-70    33.83   0.00497
+                         71-80    33.53   0.00624
+                         81-90    33.19   0.00782
+                        91-100    32.81   0.00996
+                       101-110    32.35   0.0129
+                       111-120    31.88   0.016
+                       121-130    31.35   0.0206
+                       131-140    30.79   0.0255
+                       141-150    30.16   0.0323
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 2 ->  3.1 (1529316)   Q 3 ->  4.0 (998540)   Q 4 ->  4.7 (819077)   Q 5 ->  5.3 (972990)
+    Q 6 ->  5.8 (742621)   Q 7 ->  6.5 (899499)   Q 8 ->  7.1 (954839)   Q 9 ->  7.8 (833589)
+    Q10 ->  8.4 (1009576)   Q11 ->  9.2 (1044990)   Q12 ->  9.9 (1156943)   Q13 -> 10.8 (1289920)
+    Q14 -> 11.6 (1474261)   Q15 -> 12.5 (1588010)   Q16 -> 13.3 (1505976)   Q17 -> 13.4 (1449656)
+    Q18 -> 14.5 (1731739)   Q19 -> 14.8 (1861423)   Q20 -> 15.1 (2203239)   Q21 -> 15.6 (1903602)
+    Q22 -> 17.1 (2431904)   Q23 -> 17.6 (2926983)   Q24 -> 18.3 (3111931)   Q25 -> 19.3 (3133100)
+    Q26 -> 20.7 (3943668)   Q27 -> 21.7 (4547442)   Q28 -> 22.3 (4996695)   Q29 -> 23.8 (5697837)
+    Q30 -> 25.9 (8935020)   Q31 -> 27.3 (9450963)   Q32 -> 29.5 (15686983)   Q33 -> 31.1 (24490734)
+    Q34 -> 31.7 (55286144)   Q35 -> 30.9 (70451557)   Q36 -> 32.0 (40477041)   Q37 -> 30.5 (41356080)
+    Q38 -> 32.4 (26606846)   Q39 -> 30.4 (34735150)   Q40 -> 28.8 (4694408)
+
+statistics written to prof/em/G400.recal.stats.tsv
+error model written to prof/em/G400.recalerrmodel.txt
+
+To simulate with this profile (ART's substitutions come from the qualities; its
+indels are uniform along the read at the per-base rates below):
+  art_illumina -1 prof/em/G400.recalR1.txt -2 prof/em/G400.recalR2.txt -ir 1.73e-05 -dr 2.61e-05 -ir2 2.48e-05 -dr2 3.3e-05 -l [read length] ...

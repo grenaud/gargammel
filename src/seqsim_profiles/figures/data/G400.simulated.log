@@ -1,0 +1,104 @@
+seqProf summary
+  input files:                 1
+  trusted regions:             75060 BED lines, 55905553 bp after merging and clipping to the contigs
+  records read:                3000001
+  reads passing the filters:   2724856
+  reads skipped:
+    supplementary alignment                         1
+    mapping quality below --mapq                    110142
+    no aligned base in a trusted region             165002
+  reads with hard clips (kept, clipped cycles not counted): 0
+  reads with soft clips: 0, soft-clipped bases (never counted as errors): 0
+  aligned bases in trusted regions:      392893731
+    at masked sites (likely variants):   1405 (120 of 55823850 covered trusted sites masked)
+
+R1: 1362519 reads passed the filters, 1 distinct length(s)
+  profile length: 150 (most common); reads used: 1362519; dropped: 0 shorter, 0 longer
+  profile written to validate/G400/profR1.txt
+  mean quality: 34.28
+  trusted bases compared: 196470076, N calls: 0
+  substitution rate: 0.00407 (the qualities predict 0.00406)
+  by type (per reference base):
+    A>C 0.00102  A>G 0.00146  A>T 0.00154  C>A 0.000773  C>G 0.0023  C>T 0.000723
+    G>A 0.00131  G>C 0.00235  G>T 0.000869  T>A 0.00258  T>C 0.000611  T>G 0.000794
+  insertions: 1.59e-05 per base (2515 events, 3131 bases); deletions: 2.35e-05 per base (3083 events, 4623 bases)
+  insertion events: 2515, mean length 1.24 bp; deletion events: 3083, mean length 1.50 bp
+  art_illumina rates that reproduce them for 150 bp reads: -ir 1.59e-05 -dr 2.35e-05
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    30.26   0.0029
+                         11-20    32.06   0.00268
+                         21-30    33.40   0.00243
+                         31-40    33.80   0.00253
+                         41-50    33.93   0.00267
+                         51-60    35.12   0.00276
+                         61-70    36.85   0.00296
+                         71-80    38.15   0.00322
+                         81-90    38.32   0.00353
+                        91-100    37.79   0.00394
+                       101-110    36.34   0.0046
+                       111-120    34.36   0.00529
+                       121-130    32.77   0.00605
+                       131-140    31.92   0.007
+                       141-150    29.19   0.00847
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 4 ->  4.0 (406660)   Q 5 ->  5.0 (152031)   Q 6 ->  6.0 (287782)   Q 7 ->  7.0 (341521)
+    Q 8 ->  8.0 (421039)   Q 9 ->  9.0 (261787)   Q10 -> 10.0 (679828)   Q11 -> 11.0 (399957)
+    Q12 -> 12.0 (367251)   Q13 -> 13.0 (366255)   Q14 -> 14.0 (419917)   Q15 -> 15.0 (528095)
+    Q16 -> 16.0 (964659)   Q17 -> 17.0 (700518)   Q18 -> 18.0 (806007)   Q19 -> 19.0 (850022)
+    Q20 -> 19.9 (849529)   Q21 -> 21.0 (1213594)   Q22 -> 21.9 (160933)   Q23 -> 23.0 (1303658)
+    Q24 -> 23.9 (1360859)   Q25 -> 25.1 (1751972)   Q26 -> 25.9 (186754)   Q27 -> 26.9 (2602158)
+    Q28 -> 28.0 (1083847)   Q29 -> 28.9 (4888252)   Q30 -> 29.8 (3583799)   Q31 -> 31.0 (11475494)
+    Q32 -> 32.0 (10290318)   Q33 -> 32.9 (22933173)   Q34 -> 34.0 (25511650)   Q35 -> 34.9 (7109494)
+    Q36 -> 36.0 (20979160)   Q37 -> 37.1 (21226406)   Q38 -> 38.0 (10362149)   Q39 -> 39.0 (12879596)
+    Q40 -> 39.9 (3534843)   Q41 -> 41.5 (6284300)   Q42 -> 42.1 (7177634)   Q43 -> 43.1 (4452204)
+    Q44 -> 43.5 (3047501)   Q45 -> 44.9 (1435450)   Q46 -> 45.2 (283094)   Q47 -> 45.2 (417879)
+    Q48 -> 46.9 (123734)
+
+R2: 1362337 reads passed the filters, 1 distinct length(s)
+  profile length: 150 (most common); reads used: 1362337; dropped: 0 shorter, 0 longer
+  profile written to validate/G400/profR2.txt
+  mean quality: 30.20
+  trusted bases compared: 196422250, N calls: 0
+  substitution rate: 0.0105 (the qualities predict 0.0105)
+  by type (per reference base):
+    A>C 0.00188  A>G 0.00258  A>T 0.00335  C>A 0.0042  C>G 0.00754  C>T 0.00227
+    G>A 0.00588  G>C 0.00524  G>T 0.0023  T>A 0.00569  T>C 0.00112  T>G 0.00135
+  insertions: 2.35e-05 per base (3243 events, 4620 bases); deletions: 3.06e-05 per base (3845 events, 6014 bases)
+  insertion events: 3243, mean length 1.42 bp; deletion events: 3845, mean length 1.56 bp
+  art_illumina rates that reproduce them for 150 bp reads: -ir2 2.35e-05 -dr2 3.05e-05
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    26.30   0.00378
+                         11-20    27.66   0.00328
+                         21-30    28.70   0.00325
+                         31-40    29.98   0.00338
+                         41-50    30.89   0.00368
+                         51-60    32.93   0.00402
+                         61-70    34.58   0.00487
+                         71-80    35.07   0.00633
+                         81-90    34.11   0.00819
+                        91-100    32.87   0.0107
+                       101-110    31.19   0.0133
+                       111-120    30.60   0.0158
+                       121-130    27.75   0.0202
+                       131-140    26.25   0.0253
+                       141-150    24.06   0.0317
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 3 ->  3.0 (637547)   Q 4 ->  4.0 (772092)   Q 5 ->  5.0 (785274)   Q 6 ->  6.0 (588957)
+    Q 7 ->  7.0 (781618)   Q 8 ->  8.0 (774861)   Q 9 ->  9.0 (661576)   Q10 -> 10.0 (642886)
+    Q11 -> 11.0 (832697)   Q12 -> 12.0 (1079265)   Q13 -> 13.0 (1578926)   Q14 -> 14.0 (1213848)
+    Q15 -> 15.0 (1347958)   Q16 -> 16.0 (1402213)   Q17 -> 17.0 (1450450)   Q18 -> 18.0 (1974280)
+    Q19 -> 19.0 (1548328)   Q20 -> 20.0 (1340869)   Q21 -> 21.0 (1769149)   Q22 -> 22.0 (2485091)
+    Q23 -> 22.9 (964617)   Q24 -> 24.0 (2984394)   Q25 -> 25.0 (3951055)   Q26 -> 26.0 (7470164)
+    Q27 -> 27.0 (10148639)   Q28 -> 28.0 (10838367)   Q29 -> 29.0 (13459930)   Q30 -> 29.9 (12293116)
+    Q31 -> 31.0 (18041710)   Q32 -> 31.9 (17616467)   Q33 -> 32.9 (5988294)   Q34 -> 34.0 (8998928)
+    Q35 -> 35.0 (11981399)   Q36 -> 35.9 (13553009)   Q37 -> 37.0 (14406400)   Q38 -> 38.0 (7699152)
+    Q39 -> 38.7 (6935715)   Q40 -> 40.4 (879562)   Q41 -> 41.7 (184318)   Q42 -> 41.5 (1426427)
+    Q43 -> 42.8 (1728513)   Q44 -> 44.7 (849693)   Q45 -> 43.8 (84271)   Q46 -> 48.6 (182762)
+    Q48 -> 45.4 (87463)
+
+statistics written to validate/G400/prof.stats.tsv
+error model written to validate/G400/proferrmodel.txt
+
+To simulate with this profile (ART's substitutions come from the qualities; its
+indels are uniform along the read at the per-base rates below):
+  art_illumina -1 validate/G400/profR1.txt -2 validate/G400/profR2.txt -ir 1.59e-05 -dr 2.35e-05 -ir2 2.35e-05 -dr2 3.05e-05 -l [read length] ...
