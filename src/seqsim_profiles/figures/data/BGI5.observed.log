@@ -1,0 +1,92 @@
+seqProf summary
+  input files:                 1
+  trusted regions:             75013 BED lines, 55765916 bp after merging and clipping to the contigs
+  records read:                17244812
+  reads passing the filters:   16417411
+  reads skipped:
+    supplementary alignment                         9340
+    duplicate (flag 0x400)                          417329
+    unmapped                                        7
+    mapping quality below --mapq                    117571
+    no aligned base in a trusted region             283154
+  reads with hard clips (kept, clipped cycles not counted): 0
+  reads with soft clips: 0, soft-clipped bases (never counted as errors): 0
+  aligned bases in trusted regions:      1583012287
+    at masked sites (likely variants):   225914 (8970 of 50568134 covered trusted sites masked)
+
+R1: 8209528 reads passed the filters, 1 distinct length(s)
+  profile length: 100 (most common); reads used: 8209528; dropped: 0 shorter, 0 longer
+  --recal: 21 reported quality value(s) recalibrated over all cycles; 3036 (cycle, quality) cell(s) with data written with a different quality
+  profile written to prof/em/BGI5.recalR1.txt (recalibrated qualities, N calls left out)
+  mean quality: 34.73
+  trusted bases compared: 790618195, N calls: 807375
+  substitution rate: 0.0033 (the qualities predict 0.00261)
+  by type (per reference base):
+    A>C 0.00126  A>G 0.00163  A>T 0.0013  C>A 0.000856  C>G 0.00139  C>T 0.00129
+    G>A 0.000487  G>C 0.000915  G>T 0.000592  T>A 0.000723  T>C 0.00135  T>G 0.00123
+  insertions: 6.38e-06 per base (3093 events, 5041 bases); deletions: 3.71e-06 per base (1441 events, 2930 bases)
+  insertion events: 3093, mean length 1.63 bp; deletion events: 1441, mean length 2.03 bp
+  art_illumina rates that reproduce them for 100 bp reads: -ir 6.37e-06 -dr 3.71e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    35.11   0.00106
+                         11-20    35.12   0.000832
+                         21-30    35.05   0.000988
+                         31-40    34.90   0.00152
+                         41-50    34.83   0.00198
+                         51-60    34.68   0.00325
+                         61-70    34.62   0.00409
+                         71-80    34.51   0.00507
+                         81-90    34.39   0.00609
+                        91-100    34.14   0.00813
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 4 ->  2.4 (330972)   Q 5 ->  3.5 (885968)   Q 6 ->  4.5 (931017)   Q 7 ->  5.7 (862554)
+    Q 8 ->  6.9 (885697)   Q 9 ->  8.0 (868724)   Q10 ->  9.2 (984031)   Q11 -> 10.3 (1107484)
+    Q12 -> 11.3 (1055476)   Q13 -> 12.6 (1330442)   Q14 -> 13.6 (1482824)   Q15 -> 14.6 (1581583)
+    Q16 -> 15.9 (2074275)   Q17 -> 16.8 (1965690)   Q18 -> 17.6 (2444720)   Q19 -> 18.9 (2854883)
+    Q20 -> 19.9 (3216346)   Q21 -> 21.0 (3952187)   Q22 -> 21.7 (4001976)   Q23 -> 22.8 (5065001)
+    Q24 -> 23.6 (5493327)   Q25 -> 24.5 (6155707)   Q26 -> 25.4 (7164346)   Q27 -> 26.2 (7753096)
+    Q28 -> 26.7 (8618664)   Q29 -> 27.7 (10893290)   Q30 -> 28.5 (11682921)   Q31 -> 29.4 (14489316)
+    Q32 -> 30.0 (16939077)   Q33 -> 31.1 (22359386)   Q34 -> 31.6 (25450634)   Q35 -> 32.9 (42608416)
+    Q36 -> 34.7 (106721281)   Q37 -> 36.8 (393605409)   Q38 -> 37.3 (72801475)
+
+R2: 8207883 reads passed the filters, 1 distinct length(s)
+  profile length: 100 (most common); reads used: 8207883; dropped: 0 shorter, 0 longer
+  --recal: 32 reported quality value(s) recalibrated over all cycles; 3107 (cycle, quality) cell(s) with data written with a different quality
+  profile written to prof/em/BGI5.recalR2.txt (recalibrated qualities, N calls left out)
+  mean quality: 33.99
+  trusted bases compared: 790689253, N calls: 671550
+  substitution rate: 0.00358 (the qualities predict 0.0041)
+  by type (per reference base):
+    A>C 0.00205  A>G 0.0034  A>T 0.0017  C>A 0.000387  C>G 0.000637  C>T 0.000513
+    G>A 0.00072  G>C 0.000974  G>T 0.000671  T>A 0.000426  T>C 0.00106  T>G 0.00121
+  insertions: 4.32e-06 per base (1709 events, 3414 bases); deletions: 4.76e-06 per base (2245 events, 3767 bases)
+  insertion events: 1709, mean length 2.00 bp; deletion events: 2245, mean length 1.68 bp
+  art_illumina rates that reproduce them for 100 bp reads: -ir2 4.32e-06 -dr2 4.76e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    34.54   0.00187
+                         11-20    34.47   0.00175
+                         21-30    34.42   0.00171
+                         31-40    34.32   0.00196
+                         41-50    34.24   0.00224
+                         51-60    34.02   0.00304
+                         61-70    33.88   0.00361
+                         71-80    33.68   0.00468
+                         81-90    33.40   0.00601
+                        91-100    32.96   0.00892
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 4 ->  3.3 (371513)   Q 5 ->  4.1 (1371934)   Q 6 ->  5.6 (1535734)   Q 7 ->  7.0 (1496508)
+    Q 8 ->  8.6 (1604880)   Q 9 ->  9.7 (1573463)   Q10 -> 11.3 (1850952)   Q11 -> 12.7 (2109618)
+    Q12 -> 13.5 (1910120)   Q13 -> 15.2 (2451478)   Q14 -> 16.3 (2722109)   Q15 -> 17.0 (2625724)
+    Q16 -> 18.9 (3610597)   Q17 -> 19.4 (3049677)   Q18 -> 21.0 (4077873)   Q19 -> 22.2 (4352291)
+    Q20 -> 23.0 (4540131)   Q21 -> 24.4 (5605104)   Q22 -> 24.9 (5285622)   Q23 -> 26.6 (6913916)
+    Q24 -> 27.0 (6961326)   Q25 -> 28.2 (7609245)   Q26 -> 29.3 (8795563)   Q27 -> 30.0 (9091974)
+    Q28 -> 30.6 (9850649)   Q29 -> 31.6 (12306544)   Q30 -> 32.3 (12974728)   Q31 -> 32.9 (15613059)
+    Q32 -> 33.4 (18000121)   Q33 -> 33.6 (24206048)   Q34 -> 34.7 (26840648)   Q35 -> 35.3 (44215721)
+    Q36 -> 34.6 (109599487)   Q37 -> 36.1 (363637327)   Q38 -> 35.7 (61927569)
+
+statistics written to prof/em/BGI5.recal.stats.tsv
+error model written to prof/em/BGI5.recalerrmodel.txt
+
+To simulate with this profile (ART's substitutions come from the qualities; its
+indels are uniform along the read at the per-base rates below):
+  art_illumina -1 prof/em/BGI5.recalR1.txt -2 prof/em/BGI5.recalR2.txt -ir 6.37e-06 -dr 3.71e-06 -ir2 4.32e-06 -dr2 4.76e-06 -l [read length] ...

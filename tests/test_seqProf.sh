@@ -5,14 +5,17 @@
 # Hand-made alignments with known errors check the orientation of reverse
 # reads, the error, indel and clip accounting, the read filters, the
 # variation mask and the edge cases (empty BED, regions at contig ends,
-# single-end data, unsorted input, several BAM files).  If art_illumina has
-# been built, a small closed loop follows: reads simulated with a built-in
+# single-end data, unsorted input, several BAM files), and the error model
+# (substitution counts and indel length histograms in [prefix]errmodel.txt
+# and in the #INDEL section of the statistics).  If art_illumina has been
+# built, a small closed loop follows: reads simulated with a built-in
 # profile, profiled, and simulated again with the learned profile.
 #
 # Needs samtools to turn the SAM files into BAM (the tests are skipped
 # without it).
 #
 # Usage:  tests/test_seqProf.sh [--keep] [--seqprof path/to/seqProf]
+#                               [--art path/to/art_illumina]
 #
 # Returns 0 if every test passed, 1 otherwise.
 #
@@ -29,7 +32,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
 	--keep)    KEEP=1; shift ;;
 	--seqprof) SP="$2"; shift 2 ;;
-	-h|--help) sed -n '2,19p' "$0" | sed 's/^# \?//'; exit 0 ;;
+	--art)     ART="$2"; shift 2 ;;
+	-h|--help) sed -n '2,22p' "$0" | sed 's/^# \?//'; exit 0 ;;
 	*)         echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -274,6 +278,21 @@ samtools view -b -o "$W/hiq.bam" "$W/hiq.sam" 2>/dev/null
 eq "Q93 written as 79, the highest art_illumina handles" 79 "$(awk -F'\t' '$1=="." && $2==0 {print $3; exit}' "$W/hqR1.txt")"
 grep -q "quality above 79" "$W/hq.log" && pass "  ... with a warning" || fail "  ... with a warning"
 
+# --no-ncalls: an N call (Q2 here) stays out of the quality distributions
+s=${R1:100:10}
+{ echo "$HDR"
+  sam nc1 0 chr1 101 60 10M "N${s:1}" "#IIIIIIIII"
+  sam nc2 0 chr1 101 60 10M "$s"      "IIIIIIIIII"
+} > "$W/nc.sam"
+samtools view -b -o "$W/nc.bam" "$W/nc.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/nc" "$W/nc.bam" 2> "$W/nc.log"
+eq "N call counted in cycle 1 by default (Q2 and Q40)" "2 40" "$(awk -F'\t' '$1=="." && $2==0 {print; exit}' "$W/ncR1.txt" | cut -f3- | tr '\t' ' ')"
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --no-ncalls -o "$W/nn" "$W/nc.bam" 2> "$W/nn.log"
+eq "--no-ncalls: cycle 1 has only the Q40 base call" "40" "$(awk -F'\t' '$1=="." && $2==0 {print; exit}' "$W/nnR1.txt" | cut -f3- | tr '\t' ' ')"
+eq "--no-ncalls: cycle 2 keeps both reads" "2" "$(awk -F'\t' '$1=="." && $2==1 {n++} n==2 {print $NF; exit}' "$W/nnR1.txt")"
+grep -q "N calls left out" "$W/nn.log" && pass "  ... said in the summary" || fail "  ... said in the summary"
+cmp -s "$W/nc.stats.tsv" "$W/nn.stats.tsv" && pass "  ... statistics unchanged" || fail "  ... statistics unchanged"
+
 # A hard clip of 200M bases (a corrupt record) must not size the statistics
 { echo "$HDR"
   sam huge 0 chr1 101 60 200000000H10M "${R1:100:10}" "$QI"
@@ -331,6 +350,143 @@ eq "--no-mask counts them" 10 "$(awk -F'\t' '$1=="CYCLE"{s+=$7} END{print s}' "$
 eq "not masked below --mask-depth" 10 "$(awk -F'\t' '$1=="CYCLE"{s+=$7} END{print s}' "$W/m3.stats.tsv")"
 
 #########################################################################
+group "error model and indel length histograms"
+# model_check PREFIX: the counts of PREFIXerrmodel.txt agree with the CYCLE
+# rows of PREFIX.stats.tsv (substitutions and bases summed over the cycles,
+# indel events and bases), and its ins/del lines with the INDEL rows.
+# Prints "ok" or what disagrees.
+model_check() {
+    [ -s "$1errmodel.txt" ] || { echo "no $1errmodel.txt"; return; }
+    [ "$(head -n 1 "$1errmodel.txt")" = "#seqSim error model 1" ] || { echo "bad first line"; return; }
+    awk -F'\t' '
+	FNR==1 { f++ }
+	f==1 && $1=="CYCLE" { r=$2; rd[r]=1; if($3+0>mc[r]) mc[r]=$3+0; bc[r]+=$6
+	    for(k=9;k<=20;k++) sb[r,k-8]+=$k
+	    ce[r,"ins"]+=$22; cb[r,"ins"]+=$23; ce[r,"del"]+=$24; cb[r,"del"]+=$25 }
+	f==1 && $1=="INDEL" { st[$2,$3,$4]=$5; nst++ }
+	f==2 && /^#/ { next }
+	f==2 && $1=="length" { ml[$2]=$3; sn[$2]=1; if(NF!=3) e=e " bad length line;" }
+	f==2 && $1=="bases" { for(k=3;k<=6;k++) mb[$2]+=$k; if(NF!=6) e=e " bad bases line;" }
+	f==2 && $1=="subst" { for(k=3;k<=14;k++) ms[$2,k-2]=$k; if(NF!=14) e=e " bad subst line;" }
+	f==2 && ($1=="ins" || $1=="del") {
+	    if(NF%2) e=e " odd " $1 " line;"
+	    for(k=3;k<NF;k+=2){ ev[$2,$1]+=$(k+1); lb[$2,$1]+=$k*$(k+1); nm++
+		if(k>3 && $k<=$(k-2)) e=e " " $1 " lengths not increasing;"
+		if(st[$2,$1,$k]!=$(k+1)) e=e " no INDEL row " $2 " " $1 " " $k ";" } }
+	END {
+	    for(r in rd){
+		if(!sn[r]){ e=e " no " r " lines;"; continue }
+		if(ml[r]!=mc[r]) e=e " " r " length " ml[r] " vs " mc[r] " cycles;"
+		if(mb[r]!=bc[r]) e=e " " r " bases " mb[r] " vs " bc[r] ";"
+		for(k=1;k<=12;k++) if(ms[r,k]!=sb[r,k]) e=e " " r " subst column " k ": " ms[r,k] " vs " sb[r,k] ";"
+		split("ins del",T," ")
+		for(i=1;i<=2;i++){ t=T[i]
+		    if(ev[r,t]+0!=ce[r,t]) e=e " " r " " t " events " ev[r,t]+0 " vs " ce[r,t] ";"
+		    if(lb[r,t]+0!=cb[r,t]) e=e " " r " " t " bases " lb[r,t]+0 " vs " cb[r,t] ";" }
+	    }
+	    for(r in sn) if(!rd[r]) e=e " " r " in the model but not in the CYCLE rows;"
+	    if(nm+0!=nst+0) e=e " " nst+0 " INDEL rows, " nm+0 " histogram entries;"
+	    print (e=="" ? "ok" : e)
+	}' "$1.stats.tsv" "$1errmodel.txt"
+}
+mline() { awk -F'\t' -v k="$2" -v r="$3" '$1==k && $2==r' "$1errmodel.txt" | cut -f3- | tr '\t' ' '; }
+
+eq "hand-made BAM: model agrees with the statistics" ok "$(model_check "$W/h")"
+eq "  ... single-end: R1 lines only" "R1" "$(awk -F'\t' '!/^#/{print $2}' "$W/herrmodel.txt" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+eq "  ... the 1 bp insertion" "1 1" "$(mline "$W/h" ins R1)"
+eq "  ... the 2 bp deletion" "2 1" "$(mline "$W/h" del R1)"
+eq "  ... the two mismatches, types $mf>$xf and $cm>$cx" 2 "$(mline "$W/h" subst R1 | tr ' ' '\n' | awk '{s+=$1} END{print s}')"
+eq "  ... profile length" 10 "$(mline "$W/h" length R1)"
+eq "  ... reported once on stderr" 1 "$(grep -c "^error model written to $W/herrmodel.txt\$" "$W/h.log")"
+eq "  ... mean event lengths on stderr" "  insertion events: 1, mean length 1.00 bp; deletion events: 1, mean length 2.00 bp" \
+   "$(grep '^  insertion events:' "$W/h.log")"
+eq "  ... INDEL section after the other sections" yes \
+   "$(awk -F'\t' '/^#INDEL/{h=NR} $1=="CYCLE"||$1=="QUAL"{l=NR} $1=="INDEL"&&NR<h{bad=1} END{print (h>l && !bad) ? "yes" : "no"}' "$W/h.stats.tsv")"
+eq "  ... INDEL header" "#INDEL	read	type	length	events" "$(grep '^#INDEL' "$W/h.stats.tsv")"
+eq "paired: model agrees with the statistics, R1 and R2" "ok R1 R2" \
+   "$(model_check "$W/p") $(awk -F'\t' '$1=="length"{print $2}' "$W/perrmodel.txt" | tr '\n' ' ' | sed 's/ $//')"
+eq "  ... no indel: bare ins/del lines" "ins	R1|del	R1|ins	R2|del	R2" "$(grep -E '^(ins|del)' "$W/perrmodel.txt" | tr '\n' '|' | sed 's/|$//')"
+eq "masked site: model agrees with the statistics" ok "$(model_check "$W/m")"
+eq "--no-mask: model agrees with the statistics" ok "$(model_check "$W/m2")"
+eq "  ... with its 10 differences" 10 "$(mline "$W/m2" subst R1 | tr ' ' '\n' | awk '{s+=$1} END{print s}')"
+
+# Reads of 20 bp with indels of known lengths, on both strands:
+# insertions of 1, 2, 3, 3 bp, deletions of 1, 2, 4, 4 bp
+insr() { local p=$(($1-1)); echo "${R1:$p:$2}$3${R1:$((p+$2)):$4}"; }       # pos, M before, inserted, M after
+delr() { local p=$(($1-1)); echo "${R1:$p:$2}${R1:$((p+$2+$3)):$4}"; }      # pos, M before, deleted, M after
+Q20="IIIIIIIIIIIIIIIIIIII"
+{ echo "$HDR"
+  sam i1  0  chr1 1101 60 8M1I11M  "$(insr 1101 8 A 11)"   "$Q20"
+  sam i3  0  chr1 1151 60 8M3I9M   "$(insr 1151 8 TTT 9)"  "$Q20"
+  sam i3r 16 chr1 1201 60 5M3I12M  "$(insr 1201 5 GGC 12)" "$Q20"
+  sam d1  0  chr1 1251 60 10M1D10M "$(delr 1251 10 1 10)"  "$Q20"
+  sam d4r 16 chr1 1301 60 6M4D14M  "$(delr 1301 6 4 14)"   "$Q20"
+  sam d4  0  chr1 1351 60 12M4D8M  "$(delr 1351 12 4 8)"   "$Q20"
+  sam di  0  chr1 1401 60 5M2D5M2I8M "${R1:1400:5}${R1:1407:5}AC${R1:1412:8}" "$Q20"
+} > "$W/indel.sam"
+samtools view -b -o "$W/indel.bam" "$W/indel.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --max-mm 0.2 -o "$W/il" "$W/indel.bam" 2> "$W/il.log"
+eq "known indel lengths: runs" "0 7" "$? $(grep -o 'reads passing the filters: *[0-9]*' "$W/il.log" | awk '{print $NF}')"
+eq "  ... model agrees with the statistics" ok "$(model_check "$W/il")"
+eq "  ... insertion lengths" "1 1 2 1 3 2" "$(mline "$W/il" ins R1)"
+eq "  ... deletion lengths" "1 1 2 1 4 2" "$(mline "$W/il" del R1)"
+eq "  ... INDEL rows" "R1 ins 1 1|R1 ins 2 1|R1 ins 3 2|R1 del 1 1|R1 del 2 1|R1 del 4 2" \
+   "$(awk -F'\t' '$1=="INDEL"{print $2, $3, $4, $5}' "$W/il.stats.tsv" | tr '\n' '|' | sed 's/|$//')"
+eq "  ... mean event lengths on stderr" "  insertion events: 4, mean length 2.25 bp; deletion events: 4, mean length 2.75 bp" \
+   "$(grep '^  insertion events:' "$W/il.log")"
+eq "  ... no substitution" "0 0 0 0 0 0 0 0 0 0 0 0" "$(mline "$W/il" subst R1)"
+# the same reads as pairs: R1 ins 3, del 4; R2 ins 1, del 2 and 4
+{ echo "$HDR"
+  sam i1  147 chr1 1101 60 8M1I11M  "$(insr 1101 8 A 11)"   "$Q20"
+  sam i3  99  chr1 1151 60 8M3I9M   "$(insr 1151 8 TTT 9)"  "$Q20"
+  sam d2  163 chr1 1251 60 10M2D10M "$(delr 1251 10 2 10)"  "$Q20"
+  sam d4r 83  chr1 1301 60 6M4D14M  "$(delr 1301 6 4 14)"   "$Q20"
+  sam d4  147 chr1 1351 60 12M4D8M  "$(delr 1351 12 4 8)"   "$Q20"
+} > "$W/indelp.sam"
+samtools view -b -o "$W/indelp.bam" "$W/indelp.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --max-mm 0.2 -o "$W/ip" "$W/indelp.bam" 2> "$W/ip.log"
+eq "paired, known indel lengths: model agrees with the statistics" ok "$(model_check "$W/ip")"
+eq "  ... R1" "3 1 / 4 1" "$(mline "$W/ip" ins R1) / $(mline "$W/ip" del R1)"
+eq "  ... R2" "1 1 / 2 1 4 1" "$(mline "$W/ip" ins R2) / $(mline "$W/ip" del R2)"
+eq "  ... one mean-length line per read" 2 "$(grep -c '^  insertion events:' "$W/ip.log")"
+# a deletion of 1500 bp is counted as 1000 in the histograms, not in del_bases
+{ echo "$HDR"; sam big 0 chr1 101 60 10M1500D10M "${R1:100:10}${R1:1610:10}" "$Q20"; } > "$W/bigdel.sam"
+samtools view -b -o "$W/bigdel.bam" "$W/bigdel.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/bd" "$W/bigdel.bam" 2> "$W/bd.log"
+eq "a 1500 bp deletion: histogram entry 1000, del_bases 1500" "1000 1 / 1500" \
+   "$(mline "$W/bd" del R1) / $(awk -F'\t' '$1=="CYCLE"{s+=$25} END{print s}' "$W/bd.stats.tsv")"
+grep -q "longer than 1000 bp were counted as 1000 bp" "$W/bd.log" && pass "  ... with a warning" || fail "  ... with a warning"
+grep -q "^#indels longer than 1000 bp counted as 1000 bp" "$W/bderrmodel.txt" && pass "  ... and a comment in the model" || fail "  ... and a comment in the model"
+
+# --no-damage: C>T (and G>A on the reverse strand) left out, with their bases
+p=1500; while [ "${R1:$p:1}" != C ]; do p=$((p+1)); done   # a C of the reference
+s=${R1:$((p-4)):10}; ct="${s:0:4}T${s:5}"                   # C>T at SEQ index 4
+p2=1600; while [ "${R1:$p2:1}" != C ]; do p2=$((p2+1)); done
+s=${R1:$((p2-4)):10}; ga="${s:0:4}T${s:5}"                  # reverse read: G>A in sequencing orientation
+{ echo "$HDR"
+  sam ct 0  chr1 $((p-3))  60 10M "$ct" "$QI"
+  sam ga 16 chr1 $((p2-3)) 60 10M "$ga" "$QI"
+} > "$W/dmg.sam"
+samtools view -b -o "$W/dmg.bam" "$W/dmg.sam" 2>/dev/null
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" -o "$W/dm" "$W/dmg.bam" 2> "$W/dm.log"
+eq "damage-like mismatches: model agrees with the statistics" ok "$(model_check "$W/dm")"
+eq "  ... C>T 1, G>A 1" "0 0 0 0 0 1 1 0 0 0 0 0" "$(mline "$W/dm" subst R1)"
+eq "  ... 20 bases" 20 "$(mline "$W/dm" bases R1 | tr ' ' '\n' | awk '{s+=$1} END{print s}')"
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --no-damage -o "$W/dn" "$W/dmg.bam" 2> "$W/dn.log"
+eq "--no-damage: model agrees with the statistics" ok "$(model_check "$W/dn")"
+eq "  ... C>T and G>A left out" "0 0 0 0 0 0 0 0 0 0 0 0" "$(mline "$W/dn" subst R1)"
+eq "  ... and their 2 bases" 18 "$(mline "$W/dn" bases R1 | tr ' ' '\n' | awk '{s+=$1} END{print s}')"
+grep -q "^#--no-damage" "$W/dnerrmodel.txt" && pass "  ... said in a comment" || fail "  ... said in a comment"
+
+# no model when nothing is written
+eq "no error model when no profile is written (--len 1100 needed)" no "$([ -e "$W/ml2errmodel.txt" ] && echo yes || echo no)"
+# no read passes the filters: the statistics are written, the profile and
+# the model are not (the run gets past the point where the model is written)
+"$SP" -r "$W/ref.fa" -b "$W/chr1.bed" --mapq 99 -o "$W/mq" "$W/hand.bam" 2> "$W/mq.log"
+eq "no read passes the filters (--mapq 99): exit 1, stats only, no profile, no model" "1 yes no no 1 0" \
+   "$? $([ -s "$W/mq.stats.tsv" ] && echo yes || echo no) $([ -e "$W/mqR1.txt" ] && echo yes || echo no) $([ -e "$W/mqerrmodel.txt" ] && echo yes || echo no) $(grep -c 'no profile written' "$W/mq.log") $(grep -c 'error model written' "$W/mq.log")"
+
+#########################################################################
 group "closed loop with art_illumina"
 if [ ! -x "$ART" ]; then
     skip "closed loop" "art_illumina not built"
@@ -347,6 +503,14 @@ else
     eq "art_illumina accepts the learned profiles" 0 $?
     samtools sort -o "$W/sb.bam" "$W/sb.sam" 2>/dev/null
     "$SP" -r "$W/big.fa" -b "$W/big.bed" -o "$W/lb" "$W/sb.bam" 2> "$W/lb.log"
+    # art_illumina's indels are 1 bp long; only two of them side by side
+    # make a longer CIGAR operation, which is rare
+    for x in la lb; do
+	eq "$x: model agrees with the statistics" ok "$(model_check "$W/$x")"
+	eq "$x: indels of R1 and R2, nearly all (>= 98%) of 1 bp" "ins R1 ok|del R1 ok|ins R2 ok|del R2 ok" \
+	   "$(awk -F'\t' '$1=="ins" || $1=="del" {n=0; n1=($3==1) ? $4 : 0; for(k=4;k<=NF;k+=2) n+=$k
+		print $1, $2, (n>100 && n1>=0.98*n) ? "ok" : "lengths " $0}' "$W/${x}errmodel.txt" | tr '\n' '|' | sed 's/|$//')"
+    done
     # mean quality and substitution rate of both runs agree within 2%
     for r in R1 R2; do
 	read qa ea <<< "$(awk -F'\t' -v r=$r '$1=="CYCLE" && $2==r {q+=$5; b+=$6; m+=$7; n++} END{printf "%.4f %.6f", q/n, m/b}' "$W/la.stats.tsv")"

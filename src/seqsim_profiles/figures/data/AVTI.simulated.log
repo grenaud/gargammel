@@ -1,0 +1,103 @@
+seqProf summary
+  input files:                 1
+  trusted regions:             75060 BED lines, 55905553 bp after merging and clipping to the contigs
+  records read:                3000000
+  reads passing the filters:   2724964
+  reads skipped:
+    mapping quality below --mapq                    108736
+    no aligned base in a trusted region             166300
+  reads with hard clips (kept, clipped cycles not counted): 0
+  reads with soft clips: 0, soft-clipped bases (never counted as errors): 0
+  aligned bases in trusted regions:      392914876
+    at masked sites (likely variants):   10 (1 of 55824089 covered trusted sites masked)
+
+R1: 1362573 reads passed the filters, 1 distinct length(s)
+  profile length: 150 (most common); reads used: 1362573; dropped: 0 shorter, 0 longer
+  profile written to validate/AVTI/profR1.txt
+  mean quality: 39.92
+  trusted bases compared: 196480572, N calls: 0
+  substitution rate: 0.000815 (the qualities predict 0.000811)
+  by type (per reference base):
+    A>C 0.000293  A>G 0.000102  A>T 0.000182  C>A 0.000288  C>G 0.000148  C>T 0.000286
+    G>A 0.000919  G>C 0.000271  G>T 0.000417  T>A 0.000155  T>C 0.000181  T>G 0.000164
+  insertions: 1.95e-06 per base (104 events, 383 bases); deletions: 1.89e-06 per base (105 events, 371 bases)
+  insertion events: 104, mean length 3.68 bp; deletion events: 105, mean length 3.53 bp
+  art_illumina rates that reproduce them for 150 bp reads: -ir 1.95e-06 -dr 1.89e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    32.75   0.000832
+                         11-20    34.88   0.000873
+                         21-30    35.91   0.000886
+                         31-40    36.59   0.00085
+                         41-50    37.39   0.000796
+                         51-60    38.65   0.000791
+                         61-70    40.93   0.000723
+                         71-80    44.85   0.000685
+                         81-90    45.50   0.000702
+                        91-100    45.81   0.00071
+                       101-110    44.57   0.000731
+                       111-120    43.41   0.000843
+                       121-130    41.69   0.000949
+                       131-140    39.54   0.00085
+                       141-150    36.27   0.001
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 3 ->  3.0 (32272)   Q 4 ->  4.0 (46618)   Q 5 ->  4.9 (43153)   Q 6 ->  6.0 (43149)
+    Q 7 ->  7.0 (43602)   Q 8 ->  8.0 (44869)   Q 9 ->  8.9 (49652)   Q10 -> 10.0 (48287)
+    Q11 -> 11.0 (56743)   Q12 -> 12.1 (118203)   Q14 -> 14.0 (144947)   Q15 -> 15.1 (94114)
+    Q16 -> 15.9 (104413)   Q17 -> 17.0 (107207)   Q18 -> 17.8 (128873)   Q19 -> 18.8 (152397)
+    Q20 -> 20.2 (148142)   Q21 -> 20.8 (198436)   Q22 -> 22.0 (198539)   Q23 -> 22.9 (192112)
+    Q24 -> 23.9 (533144)   Q25 -> 24.6 (28997)   Q26 -> 26.0 (650382)   Q27 -> 27.2 (393516)
+    Q28 -> 28.2 (446542)   Q29 -> 28.8 (1106693)   Q30 -> 30.0 (682574)   Q31 -> 31.0 (2092501)
+    Q32 -> 31.9 (5131123)   Q33 -> 32.9 (5078841)   Q34 -> 34.0 (7462792)   Q35 -> 34.9 (12996374)
+    Q36 -> 35.9 (10392568)   Q37 -> 37.0 (20046391)   Q38 -> 37.9 (16053933)   Q39 -> 39.1 (12195206)
+    Q40 -> 39.8 (10392139)   Q41 -> 40.9 (9334205)   Q42 -> 41.9 (8016939)   Q43 -> 43.0 (9823839)
+    Q44 -> 43.8 (10989377)   Q45 -> 45.3 (10068517)   Q46 -> 45.7 (11038426)   Q47 -> 46.9 (21446535)
+    Q48 -> 48.3 (8072525)
+
+R2: 1362391 reads passed the filters, 1 distinct length(s)
+  profile length: 150 (most common); reads used: 1362391; dropped: 0 shorter, 0 longer
+  profile written to validate/AVTI/profR2.txt
+  mean quality: 38.16
+  trusted bases compared: 196434294, N calls: 0
+  substitution rate: 0.00183 (the qualities predict 0.00182)
+  by type (per reference base):
+    A>C 0.000903  A>G 0.000337  A>T 0.00078  C>A 0.000665  C>G 0.000304  C>T 0.000717
+    G>A 0.00104  G>C 0.000552  G>T 0.000864  T>A 0.000459  T>C 0.000369  T>G 0.000416
+  insertions: 2.31e-06 per base (197 events, 453 bases); deletions: 1.52e-06 per base (179 events, 298 bases)
+  insertion events: 197, mean length 2.30 bp; deletion events: 179, mean length 1.66 bp
+  art_illumina rates that reproduce them for 150 bp reads: -ir2 2.31e-06 -dr2 1.52e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    30.80   0.00132
+                         11-20    32.37   0.00121
+                         21-30    33.35   0.00131
+                         31-40    34.29   0.00129
+                         41-50    35.26   0.00134
+                         51-60    36.64   0.0014
+                         61-70    38.79   0.00144
+                         71-80    42.84   0.0015
+                         81-90    43.81   0.00164
+                        91-100    43.75   0.00183
+                       101-110    43.62   0.00198
+                       111-120    42.53   0.0022
+                       121-130    40.91   0.00249
+                       131-140    38.28   0.00297
+                       141-150    35.20   0.00348
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 3 ->  3.0 (81041)   Q 4 ->  4.0 (130658)   Q 5 ->  5.0 (124371)   Q 6 ->  6.0 (119879)
+    Q 7 ->  7.0 (111074)   Q 8 ->  8.0 (106712)   Q 9 ->  9.0 (123079)   Q10 -> 10.0 (124706)
+    Q11 -> 11.0 (135114)   Q12 -> 12.0 (132786)   Q13 -> 13.0 (177025)   Q14 -> 14.0 (178666)
+    Q15 -> 15.0 (171264)   Q16 -> 16.0 (236665)   Q17 -> 17.0 (379119)   Q18 -> 18.0 (282696)
+    Q19 -> 18.9 (293186)   Q20 -> 20.0 (276425)   Q21 -> 20.8 (418591)   Q22 -> 22.1 (395567)
+    Q23 -> 23.0 (417239)   Q24 -> 24.1 (427473)   Q25 -> 24.9 (950469)   Q26 -> 26.1 (654261)
+    Q27 -> 27.1 (696077)   Q28 -> 27.9 (1398985)   Q29 -> 29.0 (1151760)   Q30 -> 30.0 (3804248)
+    Q31 -> 30.9 (9198773)   Q32 -> 32.1 (8024984)   Q33 -> 33.0 (13005520)   Q34 -> 33.9 (13244327)
+    Q35 -> 34.9 (13235467)   Q36 -> 36.0 (12849375)   Q37 -> 37.1 (9163436)   Q38 -> 37.9 (9362803)
+    Q39 -> 39.0 (10568081)   Q40 -> 40.0 (7924933)   Q41 -> 41.0 (8531141)   Q42 -> 41.6 (6428810)
+    Q43 -> 43.5 (5948075)   Q44 -> 44.0 (13440977)   Q45 -> 44.8 (12292581)   Q46 -> 45.6 (17971568)
+    Q47 -> 47.3 (11742313)
+
+statistics written to validate/AVTI/prof.stats.tsv
+error model written to validate/AVTI/proferrmodel.txt
+
+To simulate with this profile (ART's substitutions come from the qualities; its
+indels are uniform along the read at the per-base rates below):
+  art_illumina -1 validate/AVTI/profR1.txt -2 validate/AVTI/profR2.txt -ir 1.95e-06 -dr 1.89e-06 -ir2 2.31e-06 -dr2 1.52e-06 -l [read length] ...

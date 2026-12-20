@@ -1,0 +1,18 @@
+#seqSim error model 1
+#NOVX: HG002, chr20, see src/seqsim_profiles/README.md
+#written by seqProf from the reads of the profile length (R1 150 bp, R2 150 bp)
+#command line: seqProf -r ref/GRCh38_GIABv3.fa -b beds/trusted_chr20_giab.final.bed --max-mm 1 --recal --no-ncalls -o prof/em/NOVX.recal e2e/NOVX/NOVX.local.uc.bam
+#counts summed over cycles, in sequencing orientation (reverse-strand reads complemented)
+#bases: trusted reference bases compared (base calls other than N) for reference A C G T
+#subst: mismatches reference>read A>C A>G A>T C>A C>G C>T G>A G>C G>T T>A T>C T>G
+#ins/del: event length, number of events (only lengths seen)
+length	R1	150
+bases	R1	172187044	141145767	141186578	173120047
+subst	R1	382308	176826	27329	265174	43670	150469	262905	38062	105921	27026	249721	59886
+ins	R1	1	2069	2	369	3	78	4	140	5	26	6	33	7	9	8	34	9	8	10	14	12	12	13	3	14	3	15	1	16	3	18	1	19	2	20	5	21	1	22	1	24	2	33	1	35	1	45	1
+del	R1	1	3144	2	375	3	103	4	65	5	18	6	18	7	7	8	9	9	3	10	6	12	1	14	2	16	2	17	1	20	3	24	2	31	1	32	2	33	1	36	2	37	1	39	1	45	1	49	1	50	1	56	1
+length	R2	150
+bases	R2	171984795	141166003	140973781	173383866
+subst	R2	518065	243684	43604	307657	70320	212906	341913	70673	169305	39481	388549	109946
+ins	R2	1	2245	2	437	3	114	4	170	5	42	6	36	7	14	8	33	9	14	10	12	11	2	12	21	13	2	14	1	15	3	16	2	17	1	18	5	19	1	20	3	28	1	30	1
+del	R2	1	3242	2	517	3	105	4	104	5	28	6	13	7	11	8	18	9	11	10	9	11	1	12	7	13	1	14	1	15	1	16	1	17	1	18	1	19	1	20	3	22	1	26	1	28	1	29	1	30	1	36	2	39	1	40	1	43	1	44	1	51	1	54	1	59	1

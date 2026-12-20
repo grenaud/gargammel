@@ -1,0 +1,92 @@
+seqProf summary
+  input files:                 1
+  trusted regions:             75060 BED lines, 55905553 bp after merging and clipping to the contigs
+  records read:                18491621
+  reads passing the filters:   14396981
+  reads skipped:
+    supplementary alignment                         31687
+    duplicate (flag 0x400)                          1932347
+    unmapped                                        85
+    mapping quality below --mapq                    1183243
+    no aligned base in a trusted region             947278
+  reads with hard clips (kept, clipped cycles not counted): 0
+  reads with soft clips: 0, soft-clipped bases (never counted as errors): 0
+  aligned bases in trusted regions:      2091474899
+    at masked sites (likely variants):   1890383 (57731 of 55885949 covered trusted sites masked)
+
+R1: 7200396 reads passed the filters, 1 distinct length(s)
+  profile length: 151 (most common); reads used: 7200396; dropped: 0 shorter, 0 longer
+  --recal: 3 reported quality value(s) recalibrated over all cycles; 397 (cycle, quality) cell(s) with data written with a different quality
+  profile written to prof/em/NOV6.recalR1.txt (recalibrated qualities, N calls left out)
+  mean quality: 35.86
+  trusted bases compared: 1045038323, N calls: 32986
+  substitution rate: 0.00334 (the qualities predict 0.00222)
+  by type (per reference base):
+    A>C 0.000938  A>G 0.00049  A>T 0.000601  C>A 0.00268  C>G 0.000746  C>T 0.000204
+    G>A 0.000455  G>C 0.000645  G>T 0.00195  T>A 0.00286  T>C 0.000261  T>G 0.00151
+  insertions: 6.25e-06 per base (3249 events, 6531 bases); deletions: 7.88e-06 per base (5441 events, 8235 bases)
+  insertion events: 3249, mean length 2.01 bp; deletion events: 5441, mean length 1.51 bp
+  art_illumina rates that reproduce them for 151 bp reads: -ir 6.25e-06 -dr 7.88e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    36.25   0.00129
+                         11-20    36.31   0.000774
+                         21-30    36.24   0.000997
+                         31-40    36.16   0.00142
+                         41-50    36.11   0.0017
+                         51-60    36.05   0.002
+                         61-70    35.99   0.00233
+                         71-80    35.92   0.00276
+                         81-90    35.83   0.00328
+                        91-100    35.76   0.0038
+                       101-110    35.68   0.00433
+                       111-120    35.59   0.00493
+                       121-130    35.47   0.00573
+                       131-140    35.39   0.0064
+                       141-150    35.23   0.00752
+                           151    34.54   0.0111
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q11 ->  9.3 (25058133)   Q25 -> 22.4 (43591695)   Q37 -> 35.0 (976388495)
+
+R2: 7196585 reads passed the filters, 1 distinct length(s)
+  profile length: 151 (most common); reads used: 7196585; dropped: 0 shorter, 0 longer
+  --recal: 3 reported quality value(s) recalibrated over all cycles; 453 (cycle, quality) cell(s) with data written with a different quality
+  profile written to prof/em/NOV6.recalR2.txt (recalibrated qualities, N calls left out)
+  mean quality: 35.48
+  trusted bases compared: 1044493483, N calls: 19724
+  substitution rate: 0.00614 (the qualities predict 0.00301)
+  by type (per reference base):
+    A>C 0.00267  A>G 0.000978  A>T 0.00137  C>A 0.00443  C>G 0.00119  C>T 0.000301
+    G>A 0.000783  G>C 0.0012  G>T 0.00306  T>A 0.00462  T>C 0.000324  T>G 0.00338
+  insertions: 8.05e-06 per base (4078 events, 8404 bases); deletions: 9.88e-06 per base (6532 events, 10316 bases)
+  insertion events: 4078, mean length 2.06 bp; deletion events: 6532, mean length 1.58 bp
+  art_illumina rates that reproduce them for 151 bp reads: -ir2 8.04e-06 -dr2 9.87e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    36.02   0.00334
+                         11-20    36.08   0.00258
+                         21-30    36.00   0.00269
+                         31-40    35.91   0.00304
+                         41-50    35.83   0.00347
+                         51-60    35.74   0.00397
+                         61-70    35.67   0.00446
+                         71-80    35.57   0.00509
+                         81-90    35.47   0.00584
+                        91-100    35.37   0.00666
+                       101-110    35.25   0.00752
+                       111-120    35.08   0.00875
+                       121-130    34.99   0.00965
+                       131-140    34.80   0.0111
+                       141-150    34.62   0.0127
+                           151    33.85   0.0186
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q11 ->  8.2 (35076833)   Q25 -> 19.9 (54197760)   Q37 -> 32.2 (955218890)
+
+statistics written to prof/em/NOV6.recal.stats.tsv
+error model written to prof/em/NOV6.recalerrmodel.txt
+
+To simulate with this profile (ART's substitutions come from the qualities; its
+indels are uniform along the read at the per-base rates below):
+  art_illumina -1 prof/em/NOV6.recalR1.txt -2 prof/em/NOV6.recalR2.txt -ir 6.25e-06 -dr 7.88e-06 -ir2 8.04e-06 -dr2 9.87e-06 -l [read length] ...
+
+Warnings:
+  - R1: the qualities predict 0.00222 substitutions per base but 0.00334 were observed; ART draws substitutions from the qualities, consider --recal
+  - R2: the qualities predict 0.00301 substitutions per base but 0.00614 were observed; ART draws substitutions from the qualities, consider --recal

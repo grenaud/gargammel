@@ -6,7 +6,9 @@
  * aligned to a reference, counting differences from the reference as
  * sequencing errors only inside user-supplied "trusted" regions (monomorphic,
  * highly mappable).  It writes one profile per read of the pair (R1, R2), a
- * table of per-cycle and per-quality statistics, and a summary on stderr.
+ * table of per-cycle, per-quality and indel-length statistics, the error
+ * model of seqSim --errmodel (substitution types and indel length histograms,
+ * [prefix]errmodel.txt), and a summary on stderr.
  *
  * What ends up in the profile is what art_profiler_illumina derives from
  * FASTQ: for every cycle, the distribution of the quality scores, over all
@@ -99,17 +101,24 @@ struct Options {
     int    maxDepth;
     bool   noDamage;
     bool   recal;
+    bool   noNcalls;
     int    maxReadLen;
     Options():
         qualFrom(QF_OVERLAP), forcedLen(0), minMapq(30), maxMismatchFrac(0.10),
         keepDups(false), keepQCfail(false), mask(true), maskDepth(10),
-        maskFrac(0.20), maskAlt(3), maxDepth(0), noDamage(false), recal(false),
+        maskFrac(0.20), maskAlt(3), maxDepth(0), noDamage(false), recal(false), noNcalls(false),
         maxReadLen(10000){}
 };
 
 /////////////////////////////////////////////////////////////////////////////
 // Statistics, kept separately for each read of the pair and each read length
 /////////////////////////////////////////////////////////////////////////////
+
+// The histograms of indel lengths count events of either type longer than
+// this as this long, which bounds their size.  Such events are rare in
+// short-read alignments; insertions are never longer than the read, but
+// reads can be longer than this (--len, --max-readlen).
+static const int INDEL_LEN_CAP = 1000;
 
 struct LenStats {
     int len;
@@ -120,11 +129,13 @@ struct LenStats {
     vector<uint64_t> ncalls;    // [cycle]: N calls at trusted positions
     vector<uint64_t> insEv, insB, delEv, delB; // [cycle]
     vector<uint64_t> qBases, qMism;            // [cycle][q]
+    map<int,uint64_t> insLen, delLen;          // event length -> events (capped at INDEL_LEN_CAP)
+    uint64_t indelLenCapped;                   // events longer than INDEL_LEN_CAP
     uint64_t damageExcluded;
     explicit LenStats(int l): len(l), reads(0),
         qcount((size_t)l*5*NQ,0), bases(l,0), sub((size_t)l*16,0), ncalls(l,0),
         insEv(l,0), insB(l,0), delEv(l,0), delB(l,0),
-        qBases((size_t)l*NQ,0), qMism((size_t)l*NQ,0), damageExcluded(0){}
+        qBases((size_t)l*NQ,0), qMism((size_t)l*NQ,0), indelLenCapped(0), damageExcluded(0){}
     inline uint64_t & qc(int c,int b,int q){ return qcount[((size_t)c*5+b)*NQ+q]; }
     inline uint64_t & sb(int c,int r,int b){ return sub[(size_t)c*16+r*4+b]; }
 };
@@ -884,6 +895,9 @@ public:
             const IndelObs & io=indels[k];
             if(io.ins){ ls->insEv[io.cyc]++; ls->insB[io.cyc]+=io.len; }
             else      { ls->delEv[io.cyc]++; ls->delB[io.cyc]+=io.len; }
+            int hl=io.len;
+            if(hl>INDEL_LEN_CAP){ hl=INDEL_LEN_CAP; ls->indelLenCapped++; }
+            (io.ins ? ls->insLen : ls->delLen)[hl]++;
         }
     }
 };
@@ -965,7 +979,7 @@ static vector<int> recalibrationMap(const LenStats * ls, int L, int & changedQ){
 // get data: a base never seen at a cycle gets the "." distribution of that
 // cycle, and a cycle without any data (only possible with --qual-from region)
 // gets the one of the nearest cycle that has some.
-static bool writeProfile(const string & fn, const LenStats * ls, int L, const vector<int> * recal, int & fallbacks, int & emptyCycles, uint64_t & merged, uint64_t & capped){
+static bool writeProfile(const string & fn, const LenStats * ls, int L, const vector<int> * recal, bool skipN, int & fallbacks, int & emptyCycles, uint64_t & merged, uint64_t & capped){
     fallbacks=0;
     emptyCycles=0;
     merged=0;
@@ -975,6 +989,7 @@ static bool writeProfile(const string & fn, const LenStats * ls, int L, const ve
     vector<uint64_t> tot((size_t)L*6,0);
     for(int c=0;c<L;c++){
         for(int b=0;b<5;b++){
+            if(skipN && b==4) continue; // --no-ncalls
             int row=0;
             for(int s=1;s<6;s++) if(ARTCODE[s]==b) row=s;
             for(int q=0;q<NQ;q++){
@@ -1094,6 +1109,14 @@ static string fmtRate(double num, double den){
     return o.str();
 }
 
+// mean event length, 2 decimals
+static string fmtMean(double num, double den){
+    if(den<=0) return "NA";
+    ostringstream o;
+    o<<fixed<<setprecision(2)<<(num/den)<<" bp";
+    return o.str();
+}
+
 static string fmtPct(double num, double den){
     if(den<=0) return "NA";
     ostringstream o;
@@ -1157,6 +1180,12 @@ static inline int64_t sortKey(const Input & in){
 
 int main(int argc, char *argv[]){
     Options opt;
+    string cmdLine; // for the comments of the error model
+    for(int i=0;i<argc;i++){
+        string a(argv[i]);
+        for(size_t k=0;k<a.size();k++) if(a[k]=='\n' || a[k]=='\r') a[k]=' ';
+        cmdLine+=(i ? " " : "")+a;
+    }
     const string usage=string(""+
         string(argv[0])+" [options] -r [ref.fa] -b [trusted.bed] -o [out prefix] [in1.bam] ([in2.bam] ...)\n\n"+
         "Builds an Illumina read-quality profile in the format of ART (art_illumina -1/-2)\n"+
@@ -1165,7 +1194,9 @@ int main(int argc, char *argv[]){
         "are very likely monomorphic in the sample and highly mappable.  The BAM files must\n"+
         "be sorted by coordinate (no index needed) and are read once.\n\n"+
         "Writes [prefix]R1.txt, and [prefix]R2.txt if there are second reads (ART profiles),\n"+
-        "[prefix].stats.tsv (per-cycle and per-quality statistics), and a summary on stderr.\n\n"+
+        "[prefix].stats.tsv (per-cycle, per-quality and indel-length statistics),\n"+
+        "[prefix]errmodel.txt (the error model of seqSim --errmodel: substitution types and\n"+
+        "indel lengths of the reads the profiles come from), and a summary on stderr.\n\n"+
         "Required:\n"+
         "\t"+"-r,--ref    [FASTA]"+"\t\t"+"Reference the reads were aligned to (uncompressed; a matching .fai is used)\n"+
         "\t"+"-b,--bed    [BED]"+"\t\t"+"Trusted regions (0-based, half-open; may be gzipped)\n"+
@@ -1204,6 +1235,9 @@ int main(int argc, char *argv[]){
         "\t"+"--recal"+"\t\t\t\t"+"Replace each quality by the error rate observed for it at that cycle,\n"+
         "\t\t\t\t\t"+"so that ART's substitutions follow the data rather than the qualities\n"+
         "\t\t\t\t\t"+"the sequencer reported (default: keep the reported qualities)\n"+
+        "\t--no-ncalls\t\t\tLeave the N calls out of the quality distributions of the profiles.\n"+
+        "\t\t\t\t\t"+"seqSim and art_illumina never write an N: the low quality of an N call\n"+
+        "\t\t\t\t\t"+"would become a substitution, which the real N call is not\n"+
         "\n");
 
     if(argc==1 || (argc==2 && (string(argv[1])=="-h" || string(argv[1])=="-help" || string(argv[1])=="--help"))){
@@ -1263,6 +1297,7 @@ int main(int argc, char *argv[]){
         }
         if(a=="--no-damage"){ opt.noDamage=true; continue; }
         if(a=="--recal"){ opt.recal=true; continue; }
+        if(a=="--no-ncalls"){ opt.noNcalls=true; continue; }
         if(a=="--max-readlen" && hasNext){
             long v;
             if(!parseInt(argv[++i],v) || v<1 || v>100000000){ cerr<<"Error: --max-readlen must be a positive integer"<<endl; return 1; }
@@ -1439,6 +1474,9 @@ int main(int argc, char *argv[]){
     for(int rb=0;rb<4;rb++) for(int b=0;b<4;b++) if(rb!=b) stats<<'\t'<<CODE2BASE[rb]<<'>'<<CODE2BASE[b];
     stats<<"\tN_calls\tins_events\tins_bases\tdel_events\tdel_bases\n";
     stats<<"#QUAL\tread\treported_quality\tbases_compared\tmismatches\tempirical_quality\n";
+    // The INDEL section and the error model are written once both reads are done.
+    ostringstream indelRows, model, modelLens;
+    bool modelCapped=false;
 
     for(int m=0;m<2;m++){
         MateStats & ms=P.mates[m];
@@ -1488,7 +1526,7 @@ int main(int argc, char *argv[]){
         string pf=opt.outPrefix+rn+".txt";
         int fallbacks=0, emptyCycles=0;
         uint64_t merged=0, cappedQ=0;
-        if(!writeProfile(pf,ls,L,opt.recal ? &rmap : 0,fallbacks,emptyCycles,merged,cappedQ)) return 1;
+        if(!writeProfile(pf,ls,L,opt.recal ? &rmap : 0,opt.noNcalls,fallbacks,emptyCycles,merged,cappedQ)) return 1;
         if(merged)
             cerr<<"  "<<merged<<" profile entr"<<(merged==1 ? "y" : "ies")<<" (counted over all rows) rarer than ART's resolution (1e-6 of a row) merged into the quality below"<<endl;
         if(cappedQ)
@@ -1496,7 +1534,7 @@ int main(int argc, char *argv[]){
         if(emptyCycles)
             warnings.push_back(rn+": "+stringify(emptyCycles)+" cycle(s) had no quality data and were given the distribution of the nearest cycle with data");
         written++;
-        cerr<<"  profile written to "<<pf<<(opt.recal ? " (recalibrated qualities)" : "")<<endl;
+        cerr<<"  profile written to "<<pf<<(opt.recal ? (opt.noNcalls ? " (recalibrated qualities, N calls left out)" : " (recalibrated qualities)") : (opt.noNcalls ? " (N calls left out)" : ""))<<endl;
         if(fallbacks)
             warnings.push_back(rn+": "+stringify(fallbacks)+" (cycle, base) rows of the A/T/G/C profiles had no data and were given the all-base distribution of their cycle");
 
@@ -1518,6 +1556,40 @@ int main(int argc, char *argv[]){
                 sumQ+=v*q; nQ+=v;
             }
         }
+        // The error model: the same counts, summed over cycles
+        {
+            uint64_t nb[4]={0,0,0,0}, ns[4][4];
+            for(int a=0;a<4;a++) for(int b=0;b<4;b++) ns[a][b]=0;
+            for(int c=0;c<L;c++) for(int a=0;a<4;a++) for(int b=0;b<4;b++){
+                uint64_t v=ls->sub[(size_t)c*16+a*4+b];
+                nb[a]+=v; ns[a][b]+=v;
+            }
+            model<<"length\t"<<rn<<'\t'<<L<<'\n';
+            model<<"bases\t"<<rn;
+            for(int a=0;a<4;a++) model<<'\t'<<nb[a];
+            model<<"\nsubst\t"<<rn;
+            for(int a=0;a<4;a++) for(int b=0;b<4;b++) if(a!=b) model<<'\t'<<ns[a][b];
+            model<<'\n';
+            for(int t=0;t<2;t++){
+                const map<int,uint64_t> & h=(t==0) ? ls->insLen : ls->delLen;
+                const char * type=(t==0) ? "ins" : "del";
+                model<<type<<'\t'<<rn;
+                for(map<int,uint64_t>::const_iterator it=h.begin();it!=h.end();++it){
+                    if(it->second==0) continue;
+                    model<<'\t'<<it->first<<'\t'<<it->second;
+                    indelRows<<"INDEL\t"<<rn<<'\t'<<type<<'\t'<<it->first<<'\t'<<it->second<<'\n';
+                }
+                model<<'\n';
+            }
+            modelLens<<(modelLens.str().empty() ? "" : ", ")<<rn<<" "<<L<<" bp";
+            if(ls->indelLenCapped){
+                modelCapped=true;
+                warnings.push_back(rn+": "+stringify(ls->indelLenCapped)+" indel(s) longer than "+stringify(INDEL_LEN_CAP)+" bp were counted as "+stringify(INDEL_LEN_CAP)+" bp in the indel length histograms (error model and #INDEL statistics)");
+            }
+            if(nb[0]+nb[1]+nb[2]+nb[3]==0)
+                warnings.push_back(rn+": the error model has no counts (no base compared): seqSim --errmodel would draw uniform substitutions and no indels for these reads");
+        }
+
         cerr<<"  mean quality: "<<fixed<<setprecision(2)<<(nQ>0 ? sumQ/nQ : 0.0)<<resetiosflags(ios::fixed)<<setprecision(6)<<endl;
         cerr<<"  trusted bases compared: "<<(uint64_t)bases<<", N calls: "<<(uint64_t)ncalls;
         if(opt.noDamage) cerr<<", C>T/G>A left out (--no-damage): "<<ls->damageExcluded;
@@ -1537,6 +1609,8 @@ int main(int argc, char *argv[]){
             cerr<<endl;
             cerr<<"  insertions: "<<fmtRate(insB,bases)<<" per base ("<<(uint64_t)insE<<" events, "<<(uint64_t)insB<<" bases)"
                 <<"; deletions: "<<fmtRate(delB,bases)<<" per base ("<<(uint64_t)delE<<" events, "<<(uint64_t)delB<<" bases)"<<endl;
+            cerr<<"  insertion events: "<<(uint64_t)insE<<", mean length "<<fmtMean(insB,insE)
+                <<"; deletion events: "<<(uint64_t)delE<<", mean length "<<fmtMean(delB,delE)<<endl;
             if(mism/bases>0.05)
                 warnings.push_back(rn+": the substitution rate ("+fmtPct(mism,bases)+") is suspiciously high for Illumina data: check the trusted regions, the reference and the mapping");
             if(expected>0 && (mism/expected>1.5 || mism/expected<0.67))
@@ -1624,8 +1698,31 @@ int main(int argc, char *argv[]){
             stats<<'\t'<<ls->ncalls[c]<<'\t'<<ls->insEv[c]<<'\t'<<ls->insB[c]<<'\t'<<ls->delEv[c]<<'\t'<<ls->delB[c]<<'\n';
         }
     }
+    stats<<"#INDEL\tread\ttype\tlength\tevents\n"<<indelRows.str();
     stats.close();
+    if(stats.fail()){ cerr<<"Error: cannot write to "<<statsFile<<endl; return 1; }
     cerr<<"\nstatistics written to "<<statsFile<<endl;
+
+    if(written>0){
+        string mf=opt.outPrefix+"errmodel.txt";
+        ofstream mo(mf.c_str());
+        if(!mo.good()){ cerr<<"Error: cannot write to "<<mf<<endl; return 1; }
+        mo<<"#seqSim error model 1\n"
+          <<"#written by seqProf from the reads of the profile length ("<<modelLens.str()<<")\n"
+          <<"#command line: "<<cmdLine<<"\n"
+          <<"#counts summed over cycles, in sequencing orientation (reverse-strand reads complemented)\n"
+          <<"#bases: trusted reference bases compared (base calls other than N) for reference A C G T\n"
+          <<"#subst: mismatches reference>read A>C A>G A>T C>A C>G C>T G>A G>C G>T T>A T>C T>G\n"
+          <<"#ins/del: event length, number of events (only lengths seen)\n";
+        if(opt.noDamage)
+          mo<<"#--no-damage: C>T and G>A left out (not in subst, their bases not in bases)\n";
+        if(modelCapped)
+          mo<<"#indels longer than "<<INDEL_LEN_CAP<<" bp counted as "<<INDEL_LEN_CAP<<" bp\n";
+        mo<<model.str();
+        mo.close();
+        if(mo.fail()){ cerr<<"Error: cannot write to "<<mf<<endl; return 1; }
+        cerr<<"error model written to "<<mf<<endl;
+    }
 
     if(written>0){
         cerr<<"\nTo simulate with this profile (ART's substitutions come from the qualities; its"<<endl

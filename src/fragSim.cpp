@@ -14,6 +14,8 @@
 
 #include <random>
 #include <cstring>
+#include <algorithm>
+#include <unordered_map>
 
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -115,25 +117,6 @@ double stdevNorm(const vector<double> & v,const double meanV){
 
 }
 
-//called only if uniqTags is used
-void checkUniqueness(string * deflineToPrint,
-		     map<string, unsigned int> * fragmentID2Count,
-		     const bool tagb ,
-		     const string & tag){
-
-    if (  fragmentID2Count->find(*deflineToPrint) == fragmentID2Count->end() ) {
-	fragmentID2Count->insert( pair<string,unsigned int>( *deflineToPrint, 1) );
-	*deflineToPrint+="_1";
-    }else{
-	*deflineToPrint+="_"+stringify(++fragmentID2Count->at(*deflineToPrint));
-    }
-    
-    if(tagb ){ //the tagb and not uniqTags was taken care of earlier
-	*deflineToPrint=*deflineToPrint+"_"+tag;	    
-    }
-    
-}
-
 inline int selectFragmentLength(const bool fileSizeFragB,
 				const bool fileSizeFragBFreq,
 				const bool specifiedLength,
@@ -143,7 +126,8 @@ inline int selectFragmentLength(const bool fileSizeFragB,
 				const int & sizeFragments,
 				default_random_engine & generator,
 				lognormal_distribution<double> & distribution,
-				bool seedSpecified){
+				bool seedSpecified,
+				bool fragLengthFreqSorted){
     int length=0;
     //From file
     if(fileSizeFragB          ){ 
@@ -159,14 +143,33 @@ inline int selectFragmentLength(const bool fileSizeFragB,
 	    double cProbLower =  0.0;
 	    bool foundL        =  false;
 	    unsigned int indexFoundL=-1;
-	    for(unsigned int i=0;i<fragLengthFreq.size();i++){
-		if(cProbLower <=  p 
-		   &&
-		   p          <=  fragLengthFreq[i].cProb){						
-		    indexFoundL = i;
-		    foundL       = true;
-		    cProbLower  = fragLengthFreq[i].cProb;
-		    break;
+	    if(fragLengthFreqSorted){
+		//cProbLower stays at 0.0<=p until the loop below stops, so it
+		//finds the first i with p<=cProb[i]: with sorted cumulative
+		//probabilities (and no NaN), a binary search gives the same i
+		size_t lo=0;
+		size_t hi=fragLengthFreq.size();
+		while(lo<hi){
+		    size_t mid = lo + (hi-lo)/2;
+		    if(fragLengthFreq[mid].cProb < p)
+			lo = mid+1;
+		    else
+			hi = mid;
+		}
+		if(lo<fragLengthFreq.size()){
+		    indexFoundL = (unsigned int)lo;
+		    foundL      = true;
+		}
+	    }else{
+		for(unsigned int i=0;i<fragLengthFreq.size();i++){
+		    if(cProbLower <=  p 
+		       &&
+		       p          <=  fragLengthFreq[i].cProb){						
+			indexFoundL = i;
+			foundL       = true;
+			cProbLower  = fragLengthFreq[i].cProb;
+			break;
+		    }
 		}
 	    }
 
@@ -301,6 +304,60 @@ public:
 	    close(fd);
     }
 
+    /* size of the mapped file, in bytes */
+    uint64_t fileSize() const { return uint64_t(buf.st_size); }
+
+    /** Appends to out exactly the characters fetchSeq() would return for the
+     *  same arguments, but copies whole line chunks at a time instead of
+     *  computing the position of every base with a division. When the
+     *  layout is unusual (empty or odd line lengths in the index) or when
+     *  the read would go past the end of the file, it calls beforeRiskyRead
+     *  (if not NULL) and then runs the original per-base loop, so that the
+     *  bytes read, and any crash that reading them could cause, are those of
+     *  fetchSeq().
+     */
+    void appendSeq(const faidx1_t * faidx,int64_t index, int lengthFragment,string & out,
+		   const char * toupperTable,void (*beforeRiskyRead)()){
+	if(lengthFragment<=0)
+	    return;
+	const int64_t blen = faidx->line_blen;
+	const int64_t llen = faidx->line_len;
+	if(blen>0 && llen>=blen && index>=0 && faidx->offset < fileSize()){
+	    const int64_t last    = index + int64_t(lengthFragment) - 1;
+	    const uint64_t lastPos = faidx->offset + uint64_t(last / blen * llen + last % blen);
+	    if(lastPos >= faidx->offset && lastPos < fileSize()){
+		//every position read lies within the file and increases with the index
+		size_t start = out.size();
+		out.resize(start+size_t(lengthFragment));
+		char * dst          = &out[start];
+		const char * base   = mapptr + faidx->offset;
+		int64_t q           = index / blen;
+		int64_t r           = index % blen;
+		int64_t remaining   = lengthFragment;
+		while(remaining>0){
+		    const char * src = base + q*llen + r;
+		    int64_t n = blen - r;
+		    if(n>remaining)
+			n=remaining;
+		    if(uppercase){
+			for(int64_t k=0;k<n;k++)
+			    dst[k] = toupperTable[ (unsigned char)src[k] ];
+		    }else{
+			memcpy(dst,src,size_t(n));
+		    }
+		    dst       += n;
+		    remaining -= n;
+		    q++;
+		    r = 0;
+		}
+		return;
+	    }
+	}
+	if(beforeRiskyRead != NULL)
+	    beforeRiskyRead();
+	faidx1_t faidxCopy = *faidx;
+	out += fetchSeq(&faidxCopy,index,lengthFragment);
+    }
     
     string fetchSeq(const FaidxPtr faidx,int64_t index, int lengthFragment){
 	//cerr<<"fetchSeq "<< uppercase<<endl;
@@ -338,7 +395,192 @@ bool isResolvedDNAstring(const string & s){
     return true;
 }
 
+/* Lookup tables filled by calling the libgab/libc functions on every char
+ * value, so that a lookup gives by construction the result of the call. */
+static char toupperTable[256];        // char(toupper(c))
+static bool resolvedTable[256];       // isResolvedDNA(c)
+static char complementTable[256];     // complement(c), for A,C,G,T,a,c,g,t only
+static bool complementKnown[256];
+static bool resolvedImpliesComplement=false; // every char isResolvedDNA() accepts is known to complement()
+
+static void initTables(){
+    for(int c=-128;c<128;c++){
+	unsigned char u = (unsigned char)(char)c;
+	toupperTable[u]    = char(toupper(char(c)));
+	resolvedTable[u]   = isResolvedDNA(char(c));
+	complementKnown[u] = false;
+	complementTable[u] = 0;
+    }
+    const char * bases="ACGTacgt";
+    for(int k=0;k<8;k++){
+	unsigned char u = (unsigned char)bases[k];
+	complementTable[u] = complement(bases[k]);
+	complementKnown[u] = true;
+    }
+    resolvedImpliesComplement=true;
+    for(int u=0;u<256;u++){
+	if(resolvedTable[u] && !complementKnown[u])
+	    resolvedImpliesComplement=false;
+    }
+}
+
+inline bool isResolvedDNAstringFast(const string & s){
+    const size_t n = s.size();
+    const char * p = s.data();
+    for(size_t i=0;i<n;i++){
+	if(!resolvedTable[(unsigned char)p[i]])
+	    return false;
+    }
+    return true;
+}
+
+/* Same as s = reverseComplement(s) from libgab. The strings passed here have
+ * been checked with isResolvedDNAstring() (checkedResolved), so they only
+ * contain bases that complement() knows, which initTables() verifies; anything
+ * else goes to the libgab function, which prints its error and exits as
+ * before. */
+inline void reverseComplementInPlace(string & s,bool checkedResolved){
+    const size_t n = s.size();
+    if(!(checkedResolved && resolvedImpliesComplement)){
+	for(size_t i=0;i<n;i++){
+	    if(!complementKnown[(unsigned char)s[i]]){
+		s = reverseComplement(s);
+		return;
+	    }
+	}
+    }
+    if(n==0)
+	return;
+    size_t i=0, j=n-1;
+    while(i<j){
+	char a = complementTable[(unsigned char)s[i]];
+	char b = complementTable[(unsigned char)s[j]];
+	s[i] = b;
+	s[j] = a;
+	i++;
+	j--;
+    }
+    if(i==j) //middle base of an odd length string
+	s[i] = complementTable[(unsigned char)s[i]];
+}
+
+/* Append the decimal representation of v, as stringify() (an ostringstream
+ * in the classic locale) writes it. */
+inline void appendUint(string & out,uint64_t v){
+    char buf[24];
+    int p=24;
+    do{
+	buf[--p] = char('0' + (v%10));
+	v/=10;
+    }while(v!=0);
+    out.append(buf+p,size_t(24-p));
+}
+
+inline void appendInt(string & out,int v){
+    if(v<0){
+	out += '-';
+	appendUint(out,uint64_t(0)-uint64_t(int64_t(v)));
+    }else{
+	appendUint(out,uint64_t(v));
+    }
+}
+
+//called only if uniqTags is used; the counts only need lookups, so a hash
+//map gives the same names as the ordered map that was used before
+void checkUniqueness(string * deflineToPrint,
+		     unordered_map<string, unsigned int> * fragmentID2Count,
+		     const bool tagb ,
+		     const string & tag){
+
+    unordered_map<string, unsigned int>::iterator it = fragmentID2Count->find(*deflineToPrint);
+    if (  it == fragmentID2Count->end() ) {
+	fragmentID2Count->insert( pair<string,unsigned int>( *deflineToPrint, 1) );
+	*deflineToPrint+="_1";
+    }else{
+	*deflineToPrint+="_";
+	appendUint(*deflineToPrint,++(it->second));
+    }
+    
+    if(tagb ){ //the tagb and not uniqTags was taken care of earlier
+	*deflineToPrint+="_";
+	*deflineToPrint+=tag;
+    }
+    
+}
+
+/* Index of the first i with lo[i] <= coord <= hi[i], or -1 if there is none,
+ * i.e. what the original linear scan over the chromosomes found. When both
+ * lo and hi are non-decreasing (always the case except with unsigned
+ * wrap-around on odd inputs), the i with lo[i]<=coord form a prefix [0,a)
+ * and the i with hi[i]>=coord a suffix [b,n), so the first match is b if
+ * b<a; otherwise the linear scan is used. */
+struct ChrLookup{
+    vector<uint64_t> lo;
+    vector<uint64_t> hi;
+    bool monotone;
+
+    void finalize(){
+	monotone=true;
+	for(size_t i=1;i<lo.size();i++){
+	    if(lo[i]<lo[i-1] || hi[i]<hi[i-1]){
+		monotone=false;
+		break;
+	    }
+	}
+    }
+
+    inline long find(uint64_t coord) const{
+	if(monotone){
+	    size_t a = size_t(upper_bound(lo.begin(),lo.end(),coord) - lo.begin());
+	    size_t b = size_t(lower_bound(hi.begin(),hi.end(),coord) - hi.begin());
+	    if(b<a)
+		return long(b);
+	    return -1;
+	}
+	for(size_t i=0;i<lo.size();i++){
+	    if(lo[i] <= coord && coord <= hi[i])
+		return long(i);
+	}
+	return -1;
+    }
+};
+
+/* Buffered output of the FASTA records. The original wrote every record with
+ * endl, i.e. flushed after each one; flushPendingOutput() brings the streams
+ * back to that state and is called before anything is written to stderr
+ * (so that the interleaving with stderr is unchanged) and before any read
+ * that could crash. */
+static string        g_outBuf;
+static bool          g_outToStdout = false;
+static ogzstream *   g_outGz       = NULL;
+static const size_t  g_outBufMax   = 1<<20;
+
+static void flushPendingOutput(){
+    if(g_outGz != NULL){
+	if(!g_outBuf.empty())
+	    g_outGz->write(g_outBuf.data(),streamsize(g_outBuf.size()));
+	g_outGz->flush();
+    }else if(g_outToStdout){
+	if(!g_outBuf.empty())
+	    cout.write(g_outBuf.data(),streamsize(g_outBuf.size()));
+	cout.flush();
+    }
+    g_outBuf.clear();
+}
+
+inline void drainOutputIfFull(){
+    if(g_outBuf.size() >= g_outBufMax){
+	if(g_outGz != NULL)
+	    g_outGz->write(g_outBuf.data(),streamsize(g_outBuf.size()));
+	else
+	    cout.write(g_outBuf.data(),streamsize(g_outBuf.size()));
+	g_outBuf.clear();
+    }
+}
+
 int main (int argc, char *argv[]) {
+
+    initTables();
 
     
     bool specifiedLoc    = false;
@@ -396,7 +638,7 @@ int main (int argc, char *argv[]) {
     int trim5pfastq = 0;
 
     bool produceUnCompressedBAM=false;
-    map<string, unsigned int> fragmentID2Count;
+    unordered_map<string, unsigned int> fragmentID2Count;
     
     const string usage=string("\n This program takes a fasta file representing a chromosome and generates\n")+
 	" aDNA fragments according to a certain distribution\n\n"+
@@ -747,6 +989,7 @@ int main (int argc, char *argv[]) {
 
     // Use fragment size frequencies
     vector<freqFragLength> fragLengthFreq;
+    bool fragLengthFreqSorted = false;
 
     if(fileSizeFragBFreq){ 
 
@@ -795,6 +1038,15 @@ int main (int argc, char *argv[]) {
 	for(size_t k=0;k<fragLengthFreq.size();k++)
 	    fragLengthFreq[k].cProb /= cumulProb;
 	fragLengthFreq.back().cProb = 1.0;
+
+	fragLengthFreqSorted = true;
+	for(size_t k=0;k<fragLengthFreq.size();k++){
+	    if(std::isnan(fragLengthFreq[k].cProb) ||
+	       (k>0 && fragLengthFreq[k].cProb < fragLengthFreq[k-1].cProb)){
+		fragLengthFreqSorted = false;
+		break;
+	    }
+	}
 	    
     }
 
@@ -1227,6 +1479,26 @@ int main (int argc, char *argv[]) {
 	}
 	circOffset=faidxForName.offset;
     }
+
+    /* For each chromosome, a pointer to its faidx entry (the original looked
+     * it up by name in the map for every fragment) and the bounds that the
+     * fragment start must satisfy, computed with the same (unsigned)
+     * expressions as the original scans. */
+    vector<const faidx1_t *> chrFaidx;
+    ChrLookup lookupMain;
+    ChrLookup lookupGc;
+    if(!fastqMode){
+	const int gcLength = 50;
+	for(unsigned int i=0;i<chrFound.size();i++){
+	    chrFaidx.push_back( &(genome->name2index.find(chrFound[i].name)->second) );
+	    lookupMain.lo.push_back( chrFound[i].startIndexChr+distFromEnd   );
+	    lookupMain.hi.push_back( chrFound[i].endIndexChr-distFromEnd+1   );
+	    lookupGc.lo.push_back(   chrFound[i].startIndexChr+distFromEnd   );
+	    lookupGc.hi.push_back(   chrFound[i].endIndexChr-gcLength-distFromEnd+1 );
+	}
+	lookupMain.finalize();
+	lookupGc.finalize();
+    }
     
 
 #ifdef DEBUG    
@@ -1244,6 +1516,7 @@ int main (int argc, char *argv[]) {
 	unsigned int f       = 0;
 
 	vector<double> gcVal;
+	string temp;
 
 	while(f<1000000){
 	    int length      = 50;
@@ -1252,30 +1525,15 @@ int main (int argc, char *argv[]) {
 	    if(length<distFromEnd)//if the length of the fragment is lesser than the distance from end, creating a slight bias against short fragments but acceptable one if distFromEnd is small enough
 		continue;
 
-	
-	    //	    uint64_t idx;//         = randomInt(distFromEnd,int(chrall.size())-length-distFromEnd);
 	    uint64_t coord;
-	    bool found=false;
-	    //string temp     = chrall.substr(idx-distFromEnd,length+2*distFromEnd);
-	    string temp="";
+	    temp.clear();
 
-	    while(!found){
+	    while(true){
 		coord =randGenomicCoord(genomeLength);
-	    
-
-		for(unsigned int i=0;i<chrFound.size();i++){     
-		    if( (chrFound[i].startIndexChr+distFromEnd) <= coord 
-			&& 
-			coord <= (chrFound[i].endIndexChr-length-distFromEnd+1)){
-			found=true;
-			//idx = coord-chrFound[i].startIndexChr;
-			faidx1_t faidxForName=genome->name2index[ chrFound[i].name ];			
-			temp=genome->fetchSeq(&faidxForName,coord-chrFound[i].startIndexChr-distFromEnd, length+2*distFromEnd);			
-			break;
-		    }
-		}
-
-		if(found){		
+		//first chromosome with start+distFromEnd <= coord <= end-length-distFromEnd+1
+		long i = lookupGc.find(coord);
+		if(i>=0){
+		    genome->appendSeq(chrFaidx[i],coord-chrFound[i].startIndexChr-distFromEnd, length+2*distFromEnd,temp,toupperTable,flushPendingOutput);
 		    break;
 		}
 	    }
@@ -1287,17 +1545,15 @@ int main (int argc, char *argv[]) {
 		plusStrand = randomBool(!seedSpecified);
 	    }
 
-	    if(!isResolvedDNAstring(temp))
+	    if(!isResolvedDNAstringFast(temp))
 		continue;
 	    
 	    if(!plusStrand){
-		temp    = reverseComplement(temp);
-	    }else{	   
+		reverseComplementInPlace(temp,true);
 	    }
 	    
 	    for(unsigned int i=0;i<temp.size();i++){
-		//cout<<temp[i]<<endl;
-		if(isResolvedDNA(temp[i])){		    
+		if(resolvedTable[(unsigned char)temp[i]]){
 		    if(temp[i] == 'G' ||
 		       temp[i] == 'C' ){
 			gcCount++;
@@ -1306,7 +1562,6 @@ int main (int argc, char *argv[]) {
 		    }
 		}	    
 	    }
-	    //cout<<(double(gcCount)/double(gcCount+atCount))<<endl;
 	    gcVal.push_back( double(gcCount)/double(gcCount+atCount) );
 	    f++;	
 	}
@@ -1398,7 +1653,8 @@ int main (int argc, char *argv[]) {
 						   sizeFragments,
 						   generator,
 						   distribution,
-						   seedSpecified);
+						   seedSpecified,
+						   fragLengthFreqSorted);
 	    if( int(seq.length()) < (trim5pfastq+length) ){
 		cerr<<"ERROR: The sequence "<<def<<" has a length of "<<seq.length()<<" but we want a length of "<<length<<" and trim "<<trim5pfastq<<" from the 5' end"<<endl;
 		return 1;
@@ -1407,9 +1663,47 @@ int main (int argc, char *argv[]) {
 	    f++;
 	}
     }else{
-     
-	while(f<nFragments){
+	g_outToStdout = (!outFastagzb && !outBAMb);
+	g_outGz       = outFastagzb ? &outFastagzfp : NULL;
 
+	string temp;
+	string deflineToPrint;
+	//only used if the fragment cannot be taken from temp in place (see below)
+	string preFragS;
+	string fragS;
+	string posFragS;
+
+	//writes the fragment, as the original did with endl after each record
+	//(the stdout and -o records are buffered, see flushPendingOutput())
+	auto writeFragment = [&](const char * fragPtr,size_t fragLen){
+	    if(uniqTags){
+		checkUniqueness(&deflineToPrint,
+				&fragmentID2Count,
+				tagb ,
+				tag);
+	    }
+
+	    if(outBAMb && !outFastagzb){
+		BamAlignment al;
+		al.Name  = deflineToPrint;
+		al.SetIsMapped (false);
+		al.SetIsPaired(false);
+		al.AlignmentFlag =  flagSingleReads;
+		al.QueryBases  = string(fragPtr,fragLen);
+		al.Qualities   = string(fragLen, '!');
+
+		writer.SaveAlignment(al);
+	    }else{
+		g_outBuf += '>';
+		g_outBuf += deflineToPrint;
+		g_outBuf += '\n';
+		g_outBuf.append(fragPtr,fragLen);
+		g_outBuf += '\n';
+		drainOutputIfFull();
+	    }
+	};
+
+	while(f<nFragments){
 
 	    int length      = selectFragmentLength(fileSizeFragB,
 						   fileSizeFragBFreq,
@@ -1420,7 +1714,8 @@ int main (int argc, char *argv[]) {
 						   sizeFragments,
 						   generator,
 						   distribution,
-						   seedSpecified);
+						   seedSpecified,
+						   fragLengthFreqSorted);
 	
 	    if(length<distFromEnd)//if the length of the fragment is lesser than the distance from end, creating a slight bias against short fragments but acceptable one if distFromEnd is small enough
 		continue;
@@ -1430,90 +1725,60 @@ int main (int argc, char *argv[]) {
 	    if(length>maximumFragSize)
 		continue;
 
-	
-	    uint64_t idx;//         = randomInt(distFromEnd,int(chrall.size())-length-distFromEnd);
+	    uint64_t idx=0;
 	    uint64_t coord;
-	    bool found=false;
-	    //string temp     = chrall.substr(idx-distFromEnd,length+2*distFromEnd);
-	    string temp="";
-	    string deflineToPrint;// = defline+":";
-	    while(!found){
+	    long     chrI=-1;
+	    temp.clear();
+
+	    while(true){
 		coord =randGenomicCoord(genomeLength);
-	    
-#ifdef DEBUG    
-		cerr<<"coord "<<coord<<endl;
-#endif
 
-		for(unsigned int i=0;i<chrFound.size();i++){ 
-		    
-		    if( (chrFound[i].startIndexChr+distFromEnd) <= coord 
-			&& 
-			//(coord <= (chrFound[i].endIndexChr-length-distFromEnd+1))
-			(coord <= (chrFound[i].endIndexChr-distFromEnd+1))
-			){
-			idx = coord-chrFound[i].startIndexChr;
-			faidx1_t faidxForName=genome->name2index[ chrFound[i].name ];
+		//first chromosome with start+distFromEnd <= coord <= end-distFromEnd+1
+		long i = lookupMain.find(coord);
+		if(i<0)
+		    continue;//not found, draw again
 
-			if(circ){//we consider some references to be circular
-			    if( circOffset==faidxForName.offset){//it is the circular chromosome
-				found=true;
-				if((coord <= (chrFound[i].endIndexChr-length-distFromEnd+1))){//distance to end is reasonable, no need to circularize
-				    
-				}else{//need to circularize
-				    //endIndexChr is inclusive (startIndexChr=genomeLength+1, endIndexChr=genomeLength+len),
-				    //so from the fetch offset to the end of the chromosome there are
-				    //endIndexChr-(coord-distFromEnd)+1 bases. Without the +1 the last base
-				    //of the chromosome was dropped at the junction.
-				    int l1= (chrFound[i].endIndexChr-(coord-distFromEnd)+1);
+		idx = coord-chrFound[i].startIndexChr;
+		const faidx1_t * faidxForName = chrFaidx[i];
 
-				    string temp1=genome->fetchSeq(&faidxForName,
-								  coord-chrFound[i].startIndexChr-distFromEnd,
-								  l1);
+		if(circ){//we consider some references to be circular
+		    if( circOffset==faidxForName->offset){//it is the circular chromosome
+			if((coord <= (chrFound[i].endIndexChr-length-distFromEnd+1))){//distance to end is reasonable, no need to circularize
 
-				    int l2= (length+2*distFromEnd-l1);
-				    
-				    string temp2=genome->fetchSeq(&faidxForName,
-				     				  0,
-				     				  l2);				    
-				    temp=temp1+temp2;
+			}else{//need to circularize
+			    //endIndexChr is inclusive (startIndexChr=genomeLength+1, endIndexChr=genomeLength+len),
+			    //so from the fetch offset to the end of the chromosome there are
+			    //endIndexChr-(coord-distFromEnd)+1 bases. Without the +1 the last base
+			    //of the chromosome was dropped at the junction.
+			    int l1= (chrFound[i].endIndexChr-(coord-distFromEnd)+1);
 
-				    deflineToPrint = chrFound[i].name+":";					  
-				    break;				    
-				}
-			    }else{ // not the circular chromosome
-				if((coord <= (chrFound[i].endIndexChr-length-distFromEnd+1))){//distance to end is reasonable
-				    found=true;
-				}else{//too close to the end
-				    break;
-				}
-			    }
+			    genome->appendSeq(faidxForName,
+					      coord-chrFound[i].startIndexChr-distFromEnd,
+					      l1,
+					      temp,toupperTable,flushPendingOutput);
 
-			}else{
-			    found=true;
+			    int l2= (length+2*distFromEnd-l1);
+
+			    genome->appendSeq(faidxForName,
+					      0,
+					      l2,
+					      temp,toupperTable,flushPendingOutput);
+			    chrI = i;
+			    break;
 			}
-			
-#ifdef DEBUG    
-			cerr<<"found idx="<<idx<<" name="<<chrFound[i].name<<endl;
-#endif
+		    }else{ // not the circular chromosome
+			if((coord <= (chrFound[i].endIndexChr-length-distFromEnd+1))){//distance to end is reasonable
 
-			temp=genome->fetchSeq(&faidxForName,coord-chrFound[i].startIndexChr-distFromEnd, length+2*distFromEnd);
-			deflineToPrint = chrFound[i].name+":";
-			break;
+			}else{//too close to the end, draw again
+			    continue;
+			}
 		    }
-		}//end for each chr
-
-
-		if(found){		
-		    break;
 		}
 
-#ifdef DEBUG    
-		cerr<<"coord not found "<<coord<<endl;
-#endif
-
-		//cout<<"Not found coord="<<coord<<endl;
+		genome->appendSeq(faidxForName,coord-chrFound[i].startIndexChr-distFromEnd, length+2*distFromEnd,temp,toupperTable,flushPendingOutput);
+		chrI = i;
+		break;
 	    }
-	    //return 1;
 
 	    bool plusStrand;
 	    if(noRev){
@@ -1521,45 +1786,51 @@ int main (int argc, char *argv[]) {
 	    }else{
 		plusStrand = randomBool(!seedSpecified);
 	    }
-	    string preFrag  = "";
-	    string posFrag  = "";
-	    string frag     = "";
 
-	    if(!isResolvedDNAstring(temp))
+	    if(!isResolvedDNAstringFast(temp))
 		continue;
-	    // cout<<length<<endl;
-	    // cout<<distFromEnd<<endl;
-#ifdef DEBUG    	    
-	    cerr<<"t:"<<temp<<"#\tl="<<length<<endl;	
-#endif
 
+	    deflineToPrint  = chrFound[chrI].name;
+	    deflineToPrint += ':';
 	    if(!plusStrand){
-#ifdef DEBUG    	    
-		cerr<<"-"<<endl;	    
-#endif
-		temp    = reverseComplement(temp);
-		preFrag = temp.substr(                 0 , distFromEnd);
-		frag    = temp.substr(       distFromEnd ,      length);
-		posFrag = temp.substr(length+distFromEnd , distFromEnd);
-
-		deflineToPrint = deflineToPrint+"-:"+stringify(idx)+":"+stringify(idx+length)+":"+stringify(length);
+		reverseComplementInPlace(temp,true);
+		deflineToPrint += "-:";
 	    }else{
-#ifdef DEBUG    
-		cerr<<"+"<<endl;
-#endif
-		preFrag = temp.substr(                 0 , distFromEnd);
-		frag    = temp.substr(       distFromEnd ,      length);
-		posFrag = temp.substr(length+distFromEnd , distFromEnd);
+		deflineToPrint += "+:";
+	    }
+	    appendUint(deflineToPrint,idx);
+	    deflineToPrint += ':';
+	    appendUint(deflineToPrint,idx+length);
+	    deflineToPrint += ':';
+	    appendInt( deflineToPrint,length);
 
-		deflineToPrint = deflineToPrint+"+:"+stringify(idx)+":"+stringify(idx+length)+":"+stringify(length);
+	    //preFrag = temp.substr(0,distFromEnd), frag = temp.substr(distFromEnd,length),
+	    //posFrag = temp.substr(length+distFromEnd,distFromEnd); taken in place from temp
+	    //when it has the expected length length+2*distFromEnd, which is always the case
+	    //with a non-negative distFromEnd
+	    const char * preFrag;
+	    const char * frag;
+	    const char * posFrag;
+	    size_t       fragLen;
+	    if(distFromEnd>=0 && temp.size() == size_t(length)+2*size_t(distFromEnd)){
+		preFrag = temp.data();
+		frag    = temp.data()+distFromEnd;
+		posFrag = temp.data()+length+distFromEnd;
+		fragLen = size_t(length);
+	    }else{
+		//substr can throw here (negative --dist), as in the original
+		flushPendingOutput();
+		preFragS = temp.substr(                 0 , distFromEnd);
+		fragS    = temp.substr(       distFromEnd ,      length);
+		posFragS = temp.substr(length+distFromEnd , distFromEnd);
+		preFrag  = preFragS.data();
+		frag     = fragS.data();
+		posFrag  = posFragS.data();
+		fragLen  = fragS.size();
 	    }
 
-#ifdef DEBUG    	    
-	    cerr<<"t:"<<temp<<"#"<<endl;	
-#endif
-
 	    if(tagb && !uniqTags){
-		deflineToPrint=deflineToPrint+tag;	    
+		deflineToPrint += tag;
 	    }
 
 	    if(gcBiasB){
@@ -1568,7 +1839,7 @@ int main (int argc, char *argv[]) {
 		unsigned int atCount=0;
 
 		for(unsigned int i=0;i<temp.size();i++){		
-		    if(isResolvedDNA(temp[i])){		    
+		    if(resolvedTable[(unsigned char)temp[i]]){
 			if(temp[i] == 'G' ||
 			   temp[i] == 'C' ){
 			    gcCount++;
@@ -1583,32 +1854,21 @@ int main (int argc, char *argv[]) {
 
 		double rP = randomProb(!seedSpecified);
 		bool killed = (rP>pSurv);
-		//	    cout<<gcContent<<"\t"<<pSurv<<"\t"<<rP<<"\t"<<killed<<endl;
 		if(killed){//killed do not increase f
 		    continue;
 		}
 	    }
 
-	    // cerr<<"---------"<<endl;
-	    // cerr<<temp<<endl;
-	    // cerr<<preFrag<<endl;
-	    // cerr<<frag<<endl;
-	    // cerr<<posFrag<<endl;
-
-
 	    if(!compFileSpecified){ //no composition file, just produce the sequences	    
-#ifdef DEBUG    
-		cerr<<"no comp file"<<endl;
-#endif
 
 		if(gcBiasB){
-
+		    //the original drew a second time for the GC bias here, kept for the random stream
 
 		    unsigned int gcCount=0;
 		    unsigned int atCount=0;
 
 		    for(unsigned int i=0;i<temp.size();i++){		
-			if(isResolvedDNA(temp[i])){		    
+			if(resolvedTable[(unsigned char)temp[i]]){
 			    if(temp[i] == 'G' ||
 			       temp[i] == 'C' ){
 				gcCount++;
@@ -1623,44 +1883,12 @@ int main (int argc, char *argv[]) {
 
 		    double rP = randomProb(!seedSpecified);
 		    bool killed = (rP>pSurv);
-		    //	    cout<<gcContent<<"\t"<<pSurv<<"\t"<<rP<<"\t"<<killed<<endl;
 		    if(killed){//killed do not increase f
 			continue;
 		    }
-
-		
 		}
 
-
-		if(uniqTags){
-		    checkUniqueness(&deflineToPrint,
-				    &fragmentID2Count,
-				    tagb ,
-				    tag);
-		}
-	
-		if(outFastagzb){
-		    outFastagzfp<<">"<<deflineToPrint<<"\n"<<frag<<endl;
-		}else{
-		    if(outBAMb){
-		    
-			BamAlignment al;
-			al.Name  = deflineToPrint;
-			al.SetIsMapped (false);
-			al.SetIsPaired(false);
-			al.AlignmentFlag =  flagSingleReads;
-			//     if(!al.AddTag("XI", "Z",string(index1S[i])) ) {cerr<<"Internal error, cannot add tag"<<endl; return 1; } 
-			al.QueryBases  = frag;
-			al.Qualities   = string(frag.size(), '!');
-
-			writer.SaveAlignment(al);
-
-		    }else{
-			cout<<">"<<deflineToPrint<<"\n"<<frag<<endl;
-		    }
-		}
-
-
+		writeFragment(frag,fragLen);
 		f++;
 	    }else{
 		double probAcc = 1.0;
@@ -1688,56 +1916,6 @@ int main (int argc, char *argv[]) {
 
 		    probAcc = probAcc/maxProbP;
 
-#ifdef DEBUG    
-		    cerr<<"+ strand comp file p[acc]="<<probAcc<<"\t"<<distFromEnd<<endl;
-#endif
-
-		    if(randomProb(!seedSpecified)<probAcc){
-
-#ifdef DEBUG    
-			cerr<<"accepted "<<probAcc<<endl;
-#endif
-
-
-			if(uniqTags){
-			    checkUniqueness(&deflineToPrint,
-					    &fragmentID2Count,
-					    tagb ,
-					    tag);
-			}
-	
-		
-			if(outFastagzb){
-			    outFastagzfp<<">"<<deflineToPrint<<"\n"<<frag<<endl;
-			}else{
-			    if(outBAMb){
-
-				BamAlignment al;
-				al.Name  = deflineToPrint;
-				al.SetIsMapped (false);
-				al.SetIsPaired(false);
-				al.AlignmentFlag =  flagSingleReads;
-				//     if(!al.AddTag("XI", "Z",string(index1S[i])) ) {cerr<<"Internal error, cannot add tag"<<endl; return 1; } 
-				al.QueryBases  = frag;
-				al.Qualities   = string(frag.size(), '!');
-
-				writer.SaveAlignment(al);
-
-			    }else{
-				cout<<">"<<deflineToPrint<<"\n"<<frag<<endl;
-			    }
-			}
-		    
-			f++;
-		    }else{
-			//discard
-
-#ifdef DEBUG    
-			cerr<<"rejected "<<probAcc<<endl;
-#endif
-			continue;
-		    }
-
 		}else{//minus strand
 
 		    //5p before frag
@@ -1762,63 +1940,26 @@ int main (int argc, char *argv[]) {
 
 		    probAcc = probAcc/maxProbM;
 
-#ifdef DEBUG    
-		    cerr<<"- strand comp file p[acc]="<<probAcc<<"\t"<<distFromEnd<<endl;
-#endif
+		}
 
-		    if(randomProb(!seedSpecified)<probAcc){
-			//cout<<deflineToPrint<<"\n"<<frag<<endl;
-#ifdef DEBUG    
-			cerr<<"accepted "<<probAcc<<endl;
-#endif
-
-			if(uniqTags){
-			    checkUniqueness(&deflineToPrint,
-					    &fragmentID2Count,
-					    tagb ,
-					    tag);
-			}
-
-			if(outFastagzb){
-			    outFastagzfp<<">"<<deflineToPrint<<"\n"<<frag<<endl;
-			}else{
-			    if(outBAMb){
-			    
-				BamAlignment al;
-				al.Name  = deflineToPrint;
-				al.SetIsMapped (false);
-				al.SetIsPaired(false);
-				al.AlignmentFlag =  flagSingleReads;
-				//     if(!al.AddTag("XI", "Z",string(index1S[i])) ) {cerr<<"Internal error, cannot add tag"<<endl; return 1; } 
-				al.QueryBases  = frag;
-				al.Qualities   = string(frag.size(), '!');
-
-				writer.SaveAlignment(al);
-
-			    }else{
-				cout<<">"<<deflineToPrint<<"\n"<<frag<<endl;
-			    }
-			}
-
-			f++;
-		    }else{
-			//discard
-#ifdef DEBUG    
-			cerr<<"rejected "<<probAcc<<endl;
-#endif
-			continue;
-		    }
-
-
-		}//minus strand
-	    
+		if(randomProb(!seedSpecified)<probAcc){
+		    writeFragment(frag,fragLen);
+		    f++;
+		}else{
+		    //discard
+		    continue;
+		}
 	    }
 
 	    if( (f-1)%100000 == 0 && (f-1)!=0){
+		flushPendingOutput();
 		cerr<<"Produced "<<thousandSeparator(f-1)<<" out of "<< thousandSeparator(nFragments) <<" sequences"<<endl;
 	    }
 
 	}
+	flushPendingOutput();
+	g_outToStdout = false;
+	g_outGz       = NULL;
     }
 
     if(outFastagzb){

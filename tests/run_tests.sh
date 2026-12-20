@@ -1199,16 +1199,84 @@ test_seqSim() {
 	fail "--help credits ART and cites it"
     fi
     run ss-profiles "$prog" --profiles
-    eq "--profiles lists the 14 built-in profiles of art_illumina -ss" 14 "$(wc -l < "$W/ss-profiles.out" | tr -d ' ')"
-    eq "--profiles covers the 11 sequencing systems" \
-       "GA1,GA2,HS10,HS20,HS25,HSXn,HSXt,MSv1,MSv3,MinS,NS50," \
-       "$(cut -f1 "$W/ss-profiles.out" | sort -u | tr '\n' ',')"
+    eq "--profiles lists the 19 built-in profiles (14 of art_illumina -ss, 5 measured with seqProf)" 19 "$(wc -l < "$W/ss-profiles.out" | tr -d ' ')"
+    eq "--profiles covers the 16 sequencing systems" \
+       "AVTI,BGI5,G400,GA1,GA2,HS10,HS20,HS25,HSXn,HSXt,MSv1,MSv3,MinS,NOV6,NOVX,NS50," \
+       "$(cut -f1 "$W/ss-profiles.out" | LC_ALL=C sort -u | tr '\n' ',')"
     local bad=0 nprof=0 p
-    for p in $(cut -f4,5 "$W/ss-profiles.out" | tr '\t' '\n' | grep -v '^-$' | sort -u); do
+    for p in $(cut -f4-6 "$W/ss-profiles.out" | tr '\t' '\n' | grep -v '^-$' | sort -u); do
 	nprof=$((nprof+1))
 	cmp -s <("$prog" --dumpprofile "$p") "$SRCDIR/seqsim_profiles/$p.txt" || bad=$((bad+1))
     done
-    eq "the $nprof embedded profiles are the ones in src/seqsim_profiles" 0 "$bad"
+    eq "the $nprof embedded profiles and error models are the ones in src/seqsim_profiles" 0 "$bad"
+    eq "--profiles names an error model for NOV6, NOVX, AVTI, BGI5 and G400 only" \
+       "AVTI:AVITIL150errmodel,BGI5:BGISEQ500L100errmodel,G400:DNBSEQG400L150errmodel,NOV6:NovaSeq6000L151errmodel,NOVX:NovaSeqXL150errmodel," \
+       "$(awk -F'\t' 'NF!=6{print "bad:" $0; next} $6!="-"{print $1 ":" $6}' "$W/ss-profiles.out" | LC_ALL=C sort | tr '\n' ',')"
+
+    # --- the systems profiled with seqProf: NOV6, NOVX, AVTI, BGI5, G400 ------
+    # -ss X uses its built-in error model, and is the same as -1/-2 with its
+    # files and --errmodel with its model; -ir/-dr... and --noindel set the
+    # model's event rates.  With --art-errors, -ss X is art_illumina's model as
+    # before: the same as -1/-2 with its files and its own indel rates, a rate
+    # given on the command line, or --noindel, replacing the system's.
+    local sy len pr1 pr2 pm rates
+    for sy in NOV6:151:NovaSeq6000L151:6.25e-06,7.88e-06,8.04e-06,9.87e-06 \
+	      NOVX:150:NovaSeqXL150:8.16e-06,8.82e-06,9.25e-06,1.03e-05 \
+	      AVTI:150:AVITIL150:2.39e-06,2.02e-06,2.31e-06,1.77e-06 \
+	      BGI5:100:BGISEQ500L100:6.37e-06,3.71e-06,4.32e-06,4.76e-06 \
+	      G400:150:DNBSEQG400L150:1.73e-05,2.61e-05,2.48e-05,3.3e-05; do
+	IFS=: read -r sy len pr1 rates <<< "$sy"
+	pm="$SRCDIR/seqsim_profiles/${pr1}errmodel.txt"
+	pr2="$SRCDIR/seqsim_profiles/${pr1}R2.txt"; pr1="$SRCDIR/seqsim_profiles/${pr1}R1.txt"
+	local r1 r2 r3 r4
+	IFS=, read -r r1 r2 r3 r4 <<< "$rates"
+	# art_illumina's model
+	run ss-sys-$sy "$prog" -ss $sy --art-errors -p -l $len --seed 21 -o "$W/ss_sys_$sy" "$FR"
+	ok "-ss $sy --art-errors: a paired-end run at ${len}bp completes" "$RC" "$(lasterr ss-sys-$sy)"
+	if grep -q "indel rates of $sy: -ir $r1 -dr $r2 -ir2 $r3 -dr2 $r4" "$W/ss-sys-$sy.err" && ! grep -q "error model" "$W/ss-sys-$sy.err"; then
+	    pass "-ss $sy --art-errors: the summary gives the system's own indel rates, and no error model"
+	else
+	    fail "-ss $sy --art-errors: the summary gives the system's own indel rates, and no error model" "$(grep 'indel\|model' "$W/ss-sys-$sy.err")"
+	fi
+	"$prog" -q -1 "$pr1" -2 "$pr2" -ir $r1 -dr $r2 -ir2 $r3 -dr2 $r4 -p -l $len --seed 21 -o "$W/ss_sysf_$sy" "$FR" 2>/dev/null
+	eq "-ss $sy --art-errors gives the reads of its profile files with its indel rates" \
+	   "$(c_md5 "$W/ss_sysf_${sy}1.fq") $(c_md5 "$W/ss_sysf_${sy}2.fq")" "$(c_md5 "$W/ss_sys_${sy}1.fq") $(c_md5 "$W/ss_sys_${sy}2.fq")"
+	"$prog" -q -ss $sy --art-errors -ir 0.001 -dr2 0 -p -l 100 --seed 22 -o "$W/ss_syso_$sy" "$FR" 2>/dev/null
+	"$prog" -q -1 "$pr1" -2 "$pr2" -ir 0.001 -dr $r2 -ir2 $r3 -dr2 0 -p -l 100 --seed 22 -o "$W/ss_sysof_$sy" "$FR" 2>/dev/null
+	eq "-ss $sy --art-errors: -ir and -dr2 given replace those two rates only" \
+	   "$(c_md5 "$W/ss_sysof_${sy}1.fq") $(c_md5 "$W/ss_sysof_${sy}2.fq")" "$(c_md5 "$W/ss_syso_${sy}1.fq") $(c_md5 "$W/ss_syso_${sy}2.fq")"
+	"$prog" -q -ss $sy --art-errors --noindel -l 75 --seed 23 -o "$W/ss_sysn_$sy" "$FR" 2>/dev/null
+	"$prog" -q -1 "$pr1" -ir 0 -dr 0 -ir2 0 -dr2 0 -l 75 --seed 23 -o "$W/ss_sysnf_$sy" "$FR" 2>/dev/null
+	eq "-ss $sy --art-errors --noindel has no indels, as the files with zero rates" "$(c_md5 "$W/ss_sysnf_$sy.fq")" "$(c_md5 "$W/ss_sysn_$sy.fq")"
+	# the measured error model
+	run ss-sysm-$sy "$prog" -ss $sy -p -l $len --seed 21 -o "$W/ss_sysm_$sy" "$FR"
+	ok "-ss $sy: a paired-end run with its error model completes" "$RC" "$(lasterr ss-sysm-$sy)"
+	if grep -q "error model of $sy (built-in): measured substitution types; insertions .*(first read) / measured substitution types; .*(second read)" "$W/ss-sysm-$sy.err" \
+	   && ! grep -q "indel rates of" "$W/ss-sysm-$sy.err"; then
+	    pass "-ss $sy: the summary names its built-in error model"
+	else
+	    fail "-ss $sy: the summary names its built-in error model" "$(grep 'indel\|model' "$W/ss-sysm-$sy.err")"
+	fi
+	ne "-ss $sy: the error model gives other reads than art_illumina's" "$(c_md5 "$W/ss_sys_${sy}1.fq")" "$(c_md5 "$W/ss_sysm_${sy}1.fq")"
+	"$prog" -q -1 "$pr1" -2 "$pr2" --errmodel "$pm" -p -l $len --seed 21 -o "$W/ss_sysmf_$sy" "$FR" 2>/dev/null
+	eq "-ss $sy gives the reads of its profile files with --errmodel and its model file" \
+	   "$(c_md5 "$W/ss_sysmf_${sy}1.fq") $(c_md5 "$W/ss_sysmf_${sy}2.fq")" "$(c_md5 "$W/ss_sysm_${sy}1.fq") $(c_md5 "$W/ss_sysm_${sy}2.fq")"
+	"$prog" -q -ss $sy -ir 0.001 -dr2 0 -p -l 100 --seed 22 -o "$W/ss_sysmo_$sy" "$FR" 2>/dev/null
+	"$prog" -q -1 "$pr1" -2 "$pr2" --errmodel "$pm" -ir 0.001 -dr2 0 -p -l 100 --seed 22 -o "$W/ss_sysmof_$sy" "$FR" 2>/dev/null
+	eq "-ss $sy: -ir and -dr2 set event rates of the model, as with the files" \
+	   "$(c_md5 "$W/ss_sysmof_${sy}1.fq") $(c_md5 "$W/ss_sysmof_${sy}2.fq")" "$(c_md5 "$W/ss_sysmo_${sy}1.fq") $(c_md5 "$W/ss_sysmo_${sy}2.fq")"
+	run ss-sys-long-$sy "$prog" -ss $sy -l $((len+1)) --seed 1 -o "$W/ss_sysl_$sy" "$FR"
+	ne "-ss $sy refuses reads longer than its profile (${len}bp)" 0 "$RC"
+    done
+    run ss-art-rates "$prog" -ss HS25 -p -l 75 --seed 21 -o "$W/ss_artrates" "$FR"
+    if grep -q "indel rates of\|error model" "$W/ss-art-rates.err"; then
+	fail "the systems of art_illumina keep its default indel rates and its error model (no rates or model line)"
+    else
+	pass "the systems of art_illumina keep its default indel rates and its error model (no rates or model line)"
+    fi
+    "$prog" -q -ss HS25 --art-errors -p -l 75 --seed 21 -o "$W/ss_artrates2" "$FR" 2>/dev/null
+    eq "--art-errors changes nothing for them" "$(c_md5 "$W/ss_artrates1.fq") $(c_md5 "$W/ss_artrates2.fq")" \
+       "$(c_md5 "$W/ss_artrates21.fq") $(c_md5 "$W/ss_artrates22.fq")"
 
     # --- the build honors the flags of the environment (packaging) ------------
     if command -v make >/dev/null 2>&1 && [ -f "$SRCDIR/Makefile" ]; then
@@ -1370,9 +1438,258 @@ test_seqSim() {
     eq "the mismatches match the error rate the qualities announce (obs/exp within 5%)" 1 \
        "$(awk -v r="$oe" 'BEGIN{print (r>0.95 && r<1.05)?1:0}')"
 
+    # --- the measured error model (--errmodel) ------------------------------
+    # error models written by hand: bases, then the substitution counts in the
+    # order A>C A>G A>T C>A C>G C>T G>A G>C G>T T>A T>C T>G, then the indels
+    ss_model() {  # [file] [R1 subst] [R1 ins] [R1 del] [R2 subst] [R2 ins] [R2 del]
+	{ echo "length R1 150"; echo "bases R1 1000000 1000000 1000000 1000000"
+	  echo "subst R1 $2"; echo "ins R1 $3"; echo "del R1 $4"
+	  if [ -n "$5" ]; then
+	      echo "length R2 150"; echo "bases R2 1000000 1000000 1000000 1000000"
+	      echo "subst R2 $5"; echo "ins R2 $6"; echo "del R2 $7"
+	  fi
+	} | sed 's/ *$//' | tr ' ' '\t' | { printf '#seqSim error model 1\n# written by run_tests.sh\n'; cat; } > "$1"
+    }
+    # a quality profile of [len] positions, all of quality [q]
+    ss_constprof() { awk -v q="$1" -v l="$2" 'BEGIN{for(i=0;i<l;i++) printf ".\t%d\t%d\n.\t%d\t1\n", i, q, i}'; }
+    # each fragment followed by the forward adapter, upper case, one per line
+    # and [c] times: what a first read without -amp reads, deletions included
+    ss_fulltemplates() { fa_seqs "$W/ss_frag.fa" | awk -v a="$SS_ADF" -v c="$1" '{for(i=0;i<c;i++) print toupper($0) a}'; }
+    # per template base: "base mismatches compared", and the substitution types
+    ss_subst_by_base() {  # [templates] [fastq]
+	paste "$1" <(fq_seqs "$2") | awk '{ for(i=1;i<=length($2);i++){ a=substr($1,i,1); b=substr($2,i,1); n[a]++; if(a!=b){ m[a]++; t[a ">" b]++ } } }
+	    END{ for(a in n) printf "%s %d %d\n", a, m[a]+0, n[a]; for(x in t) printf "%s %d\n", x, t[x] }'
+    }
+    # for each "template read" line: can the read be made from the template
+    # by indels of one kind (ins or del) and of the given lengths
+    # (comma-separated), as seqSim places them?  Deletions sit before read
+    # positions 1 and up, insertions start anywhere and may be cut at the read
+    # end, and two events never overlap (nor two insertions touch).  Prints
+    # "k D", the fewest events that do it and the bases they insert or
+    # delete, or "- -" when none do
+    ss_indel_fit() {  # [ins|del] [lengths]
+	awk -v mode="$1" -v ls="$2" '
+	function upd(a, b, c, v){ if(!((a, b, c) in S) || v < S[a, b, c]) S[a, b, c] = v; if(b > mx[a]) mx[a] = b }
+	BEGIN{ nl = split(ls, L, ",") }
+	{ t = $1; r = $2; n = length(r); lt = length(t); delete S; delete mx
+	  # S[i, D, f]: the fewest events that make read[0, i) of the template
+	  # with D bases inserted or deleted; f: an event ends at i
+	  S[0, 0, 0] = 0; mx[0] = 0; best = -1
+	  for(i = 0; i <= n; i++) for(f = 0; f <= 1; f++) for(D = 0; D <= mx[i]; D++){
+	      if(!((i, D, f) in S)) continue
+	      k = S[i, D, f]
+	      if(i == n){ if(best < 0 || k < best){ best = k; bD = D } continue }
+	      j = (mode == "del") ? i + D : i - D
+	      if(j < lt && substr(r, i+1, 1) == substr(t, j+1, 1)) upd(i+1, D, 0, k)
+	      if(f) continue
+	      for(x = 1; x <= nl; x++){
+		  d = L[x]
+		  if(mode == "del"){ if(i >= 1) upd(i, D+d, 1, k+1) }
+		  else upd((i+d > n) ? n : i+d, D+d, 1, k+1)
+	      }
+	  }
+	  if(best < 0) print "- -"; else print best, bD }'
+    }
+    # of ss_indel_fit's lines: the reads that do not fit, and the events found
+    ss_fit_sum() { awk '$1=="-"{b++; next} {k+=$1} END{print b+0, k+0}'; }
+    ss_constprof 10 40 > "$W/ss_q10.txt"
+    ss_constprof 20 40 > "$W/ss_q20.txt"
+    ss_constprof 93 60 > "$W/ss_q93.txt"
+    local Z12="0 0 0 0 0 0 0 0 0 0 0 0"
+
+    # only A>G substitutions: every error is an A read as a G.  The 40bp reads
+    # of fragments of 20 to 119bp read through into the adapter
+    ss_model "$W/ss_m_ag.txt" "0 1000 0 0 0 0 0 0 0 0 0 0"
+    run ss-m-ag "$prog" -1 "$W/ss_q10.txt" --errmodel "$W/ss_m_ag.txt" -l 40 -c 5 --seed 31 -o "$W/ss_m_ag" "$FR"
+    ok "an error model with A>G substitutions only runs" "$RC" "$(lasterr ss-m-ag)"
+    ss_fulltemplates 5 | cut -c1-40 > "$W/ss_m_t40x5.txt"
+    ss_subst_by_base "$W/ss_m_t40x5.txt" "$W/ss_m_ag.fq" > "$W/ss_m_ag.cnt"
+    eq "  ... every substitution is A>G" "A>G" "$(awk 'NF==2{print $1}' "$W/ss_m_ag.cnt" | tr '\n' ' ' | sed 's/ $//')"
+    # f_A = 4 (the mean error rate is a quarter of A's): Q10 A's are wrong 40% of the time
+    eq "  ... at 4 x 10^(-Q/10) on an A, as the model's per-base factor says (0.35 to 0.45 of the A's at Q10)" 1 \
+       "$(awk '$1=="A" && NF==3{r=$2/$3; print (r>0.35 && r<0.45)?1:0}' "$W/ss_m_ag.cnt")"
+
+    # A errs 3 times as often as C, G and T: f_A = 2, f_C = f_G = f_T = 2/3;
+    # the errors on each base follow f x 10^(-Q/10)
+    ss_model "$W/ss_m_3x.txt" "300 300 300 100 100 100 100 100 100 100 100 100"
+    run ss-m-3x "$prog" -1 "$W/ss_q20.txt" --errmodel "$W/ss_m_3x.txt" -l 40 -c 10 --seed 32 -o "$W/ss_m_3x" "$FR"
+    ss_fulltemplates 10 | cut -c1-40 > "$W/ss_m_t40x10.txt"
+    ss_subst_by_base "$W/ss_m_t40x10.txt" "$W/ss_m_3x.fq" > "$W/ss_m_3x.cnt"
+    eq "per-base factors: A errs about 3 times as often as C, G and T (2.6 to 3.4)" 1 \
+       "$(awk 'NF==3{m[$1]=$2; n[$1]=$3} END{o=(m["C"]+m["G"]+m["T"])/(n["C"]+n["G"]+n["T"]); r=(m["A"]/n["A"])/o; print (r>2.6 && r<3.4)?1:0}' "$W/ss_m_3x.cnt")"
+    eq "  ... and each base errs at f x 10^(-Q/10) (A: 0.02, the others 0.0067, within 10%)" 1 \
+       "$(awk 'NF==3{m[$1]=$2; n[$1]=$3} END{a=(m["A"]/n["A"])/0.02; o=((m["C"]+m["G"]+m["T"])/(n["C"]+n["G"]+n["T"]))/(0.02/3); print (a>0.9 && a<1.1 && o>0.9 && o<1.1)?1:0}' "$W/ss_m_3x.cnt")"
+    eq "  ... and a substitution from a base gives each of the three others alike here" 1 \
+       "$(awk 'NF==2{split($1,x,">"); t[x[1]]+=$2; c[$1]=$2} END{ok=1; for(k in c){split(k,x,">"); f=c[k]/t[x[1]]; if(f<0.25||f>0.42) ok=0} print ok}' "$W/ss_m_3x.cnt")"
+    # Q40 means one error in 10,000 (every f is 1 here): 2.4M bases at Q40,
+    # 240 errors expected
+    ss_model "$W/ss_m_flat.txt" "100 100 100 100 100 100 100 100 100 100 100 100"
+    ss_constprof 40 60 > "$W/ss_q40.txt"
+    run ss-m-q40 "$prog" -1 "$W/ss_q40.txt" --errmodel "$W/ss_m_flat.txt" -l 60 -c 20 --seed 45 -o "$W/ss_m_q40" "$FR"
+    eq "a base of Q40 is wrong once in 10,000 (170 to 310 errors in 2.4M bases)" 1 \
+       "$(paste <(ss_fulltemplates 20 | cut -c1-60) <(fq_seqs "$W/ss_m_q40.fq") | awk '{for(i=1;i<=60;i++) if(substr($1,i,1)!=substr($2,i,1)) e++} END{print (e>=170 && e<=310)?1:0}')"
+
+    # a quality means what it says: on a built-in model, the mismatches match
+    # sum(f_base x 10^(-Q/10)) over the bases, f from the model's R1 lines
+    "$prog" --dumpprofile NovaSeq6000L151errmodel > "$W/ss_m_nov6.txt"
+    run ss-m-cal "$prog" -ss NOV6 -l 75 --noindel -qs -10 -c 5 --seed 6 -o "$W/ss_m_cal" "$FR"
+    ss_templates 75
+    oe=$(paste <(awk '{for(i=0;i<5;i++) print}' "$W/ss_t1.txt") <(fq_seqs "$W/ss_m_cal.fq") <(fq_quals "$W/ss_m_cal.fq") | awk -v mf="$W/ss_m_nov6.txt" '
+	BEGIN{ for(i=33;i<127;i++) ord[sprintf("%c",i)]=i; B="ACGT"
+	       while((getline l < mf) > 0){ split(l, f, "\t"); if(f[2]!="R1") continue
+		   if(f[1]=="bases") for(k=1;k<=4;k++) nb[substr(B,k,1)]=f[2+k]
+		   if(f[1]=="subst"){ k=3; for(a=1;a<=4;a++) for(b=1;b<=4;b++) if(a!=b) ns[substr(B,a,1)]+=f[k++] } }
+	       for(k=1;k<=4;k++){ a=substr(B,k,1); tb+=nb[a]; ts+=ns[a] }
+	       for(k=1;k<=4;k++){ a=substr(B,k,1); fa[a]=(ns[a]/nb[a])/(ts/tb) } }
+	{ for(i=1;i<=length($1);i++){ a=substr($1,i,1); q=ord[substr($3,i,1)]-33; p=fa[a]*10^(-q/10); e+=(p>1?1:p); if(a!=substr($2,i,1)) o++ } }
+	END{ printf "%.3f", o/e }')
+    eq "-ss NOV6: the mismatches match f_base x 10^(-Q/10) (obs/exp within 5%)" 1 \
+       "$(awk -v r="$oe" 'BEGIN{print (r>0.95 && r<1.05)?1:0}')"
+
+    # deletions only, all of 3bp, at 0.01 events per base, and qualities of 93
+    # (no substitution): each read is its template less blocks of 3 bases
+    ss_model "$W/ss_m_del3.txt" "$Z12" "" "3 40000"
+    run ss-m-del "$prog" -1 "$W/ss_q93.txt" --errmodel "$W/ss_m_del3.txt" -l 60 -c 2 --seed 33 -o "$W/ss_m_del" "$FR"
+    ok "an error model with 3bp deletions only runs" "$RC" "$(lasterr ss-m-del)"
+    ss_fulltemplates 2 > "$W/ss_m_tx2.txt"
+    # the reads that no 3bp deletions explain, then the deletions found
+    local fit
+    fit=$(paste "$W/ss_m_tx2.txt" <(fq_seqs "$W/ss_m_del.fq") | ss_indel_fit del 3 | ss_fit_sum)
+    eq "  ... every read is its template less blocks of 3bp, none before its first base" 0 "${fit% *}"
+    # 60bp reads at 0.01 events per base: 0.6 per read, 2400 in 4000 reads
+    eq "  ... at the event rate of the model (about 0.6 per 60bp read: 2100 to 2700 in 4000 reads)" 1 \
+       "$(awk -v n="${fit#* }" 'BEGIN{print (n>=2100 && n<=2700)?1:0}')"
+    eq "  ... and the reads keep their length" "60," "$(fq_lenset "$W/ss_m_del.fq")"
+    # insertions only, all of 2bp: each read is its template with blocks of 2
+    # random bases added (cut at the read end)
+    ss_model "$W/ss_m_ins2.txt" "$Z12" "2 40000" ""
+    run ss-m-ins "$prog" -1 "$W/ss_q93.txt" --errmodel "$W/ss_m_ins2.txt" -l 60 -c 2 --seed 34 -o "$W/ss_m_ins" "$FR"
+    fit=$(paste "$W/ss_m_tx2.txt" <(fq_seqs "$W/ss_m_ins.fq") | ss_indel_fit ins 2 | ss_fit_sum)
+    eq "an error model with 2bp insertions only: every read is its template with blocks of 2bp added" 0 "${fit% *}"
+    # (an inserted base that happens to be the template's at the read end
+    # goes unseen, so a few less are found)
+    eq "  ... at the event rate of the model (2100 to 2700 in 4000 60bp reads)" 1 \
+       "$(awk -v n="${fit#* }" 'BEGIN{print (n>=2100 && n<=2700)?1:0}')"
+    # -dr 0 removes the deletions; -k 1 keeps one deletion per read at most
+    "$prog" -q -1 "$W/ss_q93.txt" --errmodel "$W/ss_m_del3.txt" -dr 0 -l 60 -c 2 --seed 33 -o "$W/ss_m_dr0" "$FR"
+    eq "-dr 0 sets the deletion event rate to 0: every read is its template" 0 \
+       "$(paste <(cut -c1-60 "$W/ss_m_tx2.txt") <(fq_seqs "$W/ss_m_dr0.fq") | awk '$1!=$2{b++} END{print b+0}')"
+    "$prog" -q -1 "$W/ss_q93.txt" --errmodel "$W/ss_m_del3.txt" -dr 0.05 -k 1 -l 60 -c 2 --seed 35 -o "$W/ss_m_k1" "$FR"
+    eq "-dr 0.05 -k 1: at most one deletion per read, and some reads have one" "1 0" \
+       "$(paste "$W/ss_m_tx2.txt" <(fq_seqs "$W/ss_m_k1.fq") | awk '
+	{ i=1; j=1; k=0; while(i<=length($2)){ if(substr($2,i,1)==substr($1,j,1)){ i++; j++ } else { j+=3; k++; if(k>20) break } } if(k>mx) mx=k; if(k==1) one++ }
+	END{ print mx+0, (one>500 ? 0 : 1) }')"
+    "$prog" -q -1 "$W/ss_q93.txt" --errmodel "$W/ss_m_del3.txt" --noindel -l 60 -c 2 --seed 33 -o "$W/ss_m_noind" "$FR"
+    eq "--noindel removes the model's indels" "$(c_md5 "$W/ss_m_dr0.fq")" "$(c_md5 "$W/ss_m_noind.fq")"
+
+    # paired-end reads: the second reads follow the R2 lines (C>T only there)
+    ss_model "$W/ss_m_pe.txt" "0 1000 0 0 0 0 0 0 0 0 0 0" "" "" "0 0 0 0 0 1000 0 0 0 0 0 0"
+    run ss-m-pe "$prog" -1 "$W/ss_q10.txt" -2 "$W/ss_q10.txt" --errmodel "$W/ss_m_pe.txt" -p -l 20 -c 3 --seed 36 -o "$W/ss_m_pe" "$FR"
+    ss_templates 20
+    eq "paired-end: the first reads have A>G errors only, the second reads C>T only" "A>G C>T" \
+       "$(ss_subst_by_base <(awk '{for(i=0;i<3;i++) print}' "$W/ss_t1.txt") "$W/ss_m_pe1.fq" | awk 'NF==2{print $1}' | tr '\n' ' ')$(ss_subst_by_base <(awk '{for(i=0;i<3;i++) print}' "$W/ss_t2.txt") "$W/ss_m_pe2.fq" | awk 'NF==2{print $1}')"
+
+    # the lengths follow the histogram's counts: deletions of 2bp nine times
+    # as often as of 5bp (0.005 events per base, so most reads have one
+    # deletion at most)
+    ss_model "$W/ss_m_d25.txt" "$Z12" "" "2 18000 5 2000"
+    run ss-m-d25 "$prog" -1 "$W/ss_q93.txt" --errmodel "$W/ss_m_d25.txt" -l 60 -c 5 --seed 42 -o "$W/ss_m_d25" "$FR"
+    ss_fulltemplates 5 > "$W/ss_m_tx5.txt"
+    paste "$W/ss_m_tx5.txt" <(fq_seqs "$W/ss_m_d25.fq") | ss_indel_fit del 2,5 > "$W/ss_m_d25.fit"
+    eq "deletions of 2 and 5bp: every read is its template less such blocks" 0 "$(ss_fit_sum < "$W/ss_m_d25.fit" | cut -d' ' -f1)"
+    eq "  ... and the reads with one deletion have 2bp ones about 9 times as often as 5bp ones (7 to 12 times)" 1 \
+       "$(awk '$1==1 && $2==2{a++} $1==1 && $2==5{b++} END{print (b>0 && a/b>7 && a/b<12)?1:0}' "$W/ss_m_d25.fit")"
+
+    # events never share their place: in 5bp reads, at a deletion rate of 1
+    # (5 per read) only 4 deletions fit (before read positions 1 to 4), so the
+    # read is the template's bases 0, 4, 8, 12 and 16, and a fifth one per
+    # read is given up and counted
+    run ss-m-full "$prog" -1 "$W/ss_q93.txt" --errmodel "$W/ss_m_del3.txt" -dr 1 -l 5 --seed 43 -o "$W/ss_m_full" "$FR"
+    eq "-l 5 -dr 1, 3bp deletions: every read is the template's bases 0, 4, 8, 12 and 16" 0 \
+       "$(paste <(fa_seqs "$FR") <(fq_seqs "$W/ss_m_full.fq") | awk '{e=""; for(i=1;i<=17;i+=4) e=e toupper(substr($1,i,1)); if(e!=$2) b++} END{print b+0}')"
+    eq "  ... and the deletion that finds no room in each is reported" 1 \
+       "$(grep -c "seqSim: $(fq_count "$W/ss_m_full.fq") indel event(s) found no room" "$W/ss-m-full.err")"
+
+    # paired-end reads with indels: each read follows its own lines (3bp
+    # deletions at 0.01 per base in the first reads, 2bp insertions at 0.02
+    # in the second ones), and a second read is built from the reverse
+    # complement of the fragment, then the reverse adapter
+    ss_model "$W/ss_m_pei.txt" "$Z12" "" "3 40000" "$Z12" "2 80000" ""
+    run ss-m-pei "$prog" -1 "$W/ss_q93.txt" -2 "$W/ss_q93.txt" --errmodel "$W/ss_m_pei.txt" -p -l 60 -c 2 --seed 44 -o "$W/ss_m_pei" "$FR"
+    ok "paired-end reads with indels from an error model: the run completes" "$RC" "$(lasterr ss-m-pei)"
+    fit=$(paste "$W/ss_m_tx2.txt" <(fq_seqs "$W/ss_m_pei1.fq") | ss_indel_fit del 3 | ss_fit_sum)
+    eq "  ... every first read is its template less blocks of 3bp" 0 "${fit% *}"
+    eq "  ... at the first reads' rate (2100 to 2700 in 4000 60bp reads)" 1 \
+       "$(awk -v n="${fit#* }" 'BEGIN{print (n>=2100 && n<=2700)?1:0}')"
+    fa_seqs "$FR" | revcomp | awk -v a="$SS_ADR" '{for(i=0;i<2;i++) print toupper($0) a}' > "$W/ss_m_tx2r.txt"
+    fit=$(paste "$W/ss_m_tx2r.txt" <(fq_seqs "$W/ss_m_pei2.fq") | ss_indel_fit ins 2 | ss_fit_sum)
+    eq "  ... every second read is its reverse-complement template with blocks of 2bp added" 0 "${fit% *}"
+    # 1.2 per read, 4800 in 4000 reads (a few at the read end go unseen)
+    eq "  ... at the second reads' rate (4300 to 5200 in 4000 60bp reads)" 1 \
+       "$(awk -v n="${fit#* }" 'BEGIN{print (n>=4300 && n<=5200)?1:0}')"
+
+    # reproducibility, gzipped models, threads, -amp
+    "$prog" -q -ss NOV6 -p -l 100 --seed 37 -o "$W/ss_m_r1" "$FR"
+    "$prog" -q -ss NOV6 -p -l 100 --seed 37 -o "$W/ss_m_r2" "$FR"
+    eq "the error model: the same seed gives the same reads" "$(c_md5 "$W/ss_m_r11.fq") $(c_md5 "$W/ss_m_r12.fq")" "$(c_md5 "$W/ss_m_r21.fq") $(c_md5 "$W/ss_m_r22.fq")"
+    "$prog" -q -ss NOV6 -p -l 100 --seed 38 -o "$W/ss_m_r3" "$FR"
+    ne "  ... and another seed other reads" "$(c_md5 "$W/ss_m_r11.fq")" "$(c_md5 "$W/ss_m_r31.fq")"
+    gzip -c "$W/ss_m_nov6.txt" > "$W/ss_m_nov6.txt.gz"
+    "$prog" -q -ss HS25 --errmodel "$W/ss_m_nov6.txt.gz" -p -l 100 --seed 37 -o "$W/ss_m_gz" "$FR"
+    "$prog" -q -ss HS25 --errmodel "$W/ss_m_nov6.txt" -p -l 100 --seed 37 -o "$W/ss_m_plain" "$FR"
+    eq "  ... a gzipped model file is read too (here with the HS25 qualities)" "$(c_md5 "$W/ss_m_plain1.fq") $(c_md5 "$W/ss_m_plain2.fq")" "$(c_md5 "$W/ss_m_gz1.fq") $(c_md5 "$W/ss_m_gz2.fq")"
+    { cat "$W/ss_m_nov6.txt"; printf 'futurekey\tR1\twhatever\n\n# more\n'; } > "$W/ss_m_unk.txt"
+    "$prog" -q -ss HS25 --errmodel "$W/ss_m_unk.txt" -p -l 100 --seed 37 -o "$W/ss_m_unk" "$FR"
+    eq "  ... unknown keys and comments are skipped" "$(c_md5 "$W/ss_m_plain1.fq") $(c_md5 "$W/ss_m_plain2.fq")" "$(c_md5 "$W/ss_m_unk1.fq") $(c_md5 "$W/ss_m_unk2.fq")"
+    "$prog" -q -ss NOV6 -p -l 150 -c 20 --seed 39 -gzl 1 -t 1 -o "$W/ss_m_t1" "$FR"
+    "$prog" -q -ss NOV6 -p -l 150 -c 20 --seed 39 -gzl 1 -t 4 -o "$W/ss_m_t4" "$FR"
+    eq "  ... -t 4 writes the same compressed bytes as -t 1" \
+       "$(md5sum < "$W/ss_m_t11.fq.gz") $(md5sum < "$W/ss_m_t12.fq.gz")" "$(md5sum < "$W/ss_m_t41.fq.gz") $(md5sum < "$W/ss_m_t42.fq.gz")"
+    rm -f "$W"/ss_m_t[14][12].fq.gz
+    "$prog" -q -ss HS25 --errmodel "$W/ss_m_nov6.txt" --art-errors -p -l 100 --seed 37 -o "$W/ss_m_ae" "$FR" 2>"$W/ss-m-ae.err"
+    "$prog" -q -ss HS25 -p -l 100 --seed 37 -o "$W/ss_m_hs" "$FR"
+    eq "--art-errors overrides --errmodel (with a warning)" "$(c_md5 "$W/ss_m_hs1.fq") $(c_md5 "$W/ss_m_hs2.fq") 1" \
+       "$(c_md5 "$W/ss_m_ae1.fq") $(c_md5 "$W/ss_m_ae2.fq") $(grep -c 'ignored with --art-errors' "$W/ss-m-ae.err")"
+    # with -amp on amplicons as long as the read, deletions read on into
+    # random bases: the reads keep their length and no indel is drawn again
+    awk 'BEGIN{s="ACGTTGCAAGCTGATCCATG"; while(length(s)<80) s=s s; for(i=0;i<200;i++){print ">a" i; print substr(s,1+i%7,60)}}' > "$W/ss_m_amp.fa"
+    run ss-m-amp "$prog" -amp -1 "$W/ss_q93.txt" --errmodel "$W/ss_m_del3.txt" -dr 0.05 -l 60 -c 5 --seed 40 -o "$W/ss_m_amp" "$W/ss_m_amp.fa"
+    ok "-amp, amplicons of the read length, many deletions: the run completes" "$RC" "$(lasterr ss-m-amp)"
+    eq "  ... the reads keep the read length" "60," "$(fq_lenset "$W/ss_m_amp.fq")"
+    eq "  ... and nothing is said about redrawn indels" 0 "$(grep -c 'redrawn' "$W/ss-m-amp.err")"
+
+    # --errmodel errors
+    run ss-m-none "$prog" -ss HS25 --errmodel "$W/no_such_model.txt" -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    if [ "$RC" -ne 0 ] && grep -q 'cannot open the error model' "$W/ss-m-none.err"; then pass "a missing --errmodel file is an error, which says so"; else fail "a missing --errmodel file is an error, which says so" "$(lasterr ss-m-none)"; fi
+    sed 's/^subst\tR1\t[0-9]*\t/subst\tR1\t/' "$W/ss_m_nov6.txt" > "$W/ss_m_bad.txt"
+    run ss-m-bad "$prog" -ss HS25 --errmodel "$W/ss_m_bad.txt" -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    if [ "$RC" -ne 0 ] && grep -q 'line [0-9]* .*12 counts' "$W/ss-m-bad.err"; then pass "a malformed model line is an error that names the line"; else fail "a malformed model line is an error that names the line" "$(lasterr ss-m-bad)"; fi
+    sed 's/^bases\tR1\t[0-9]*/bases\tR1\t-5/' "$W/ss_m_nov6.txt" > "$W/ss_m_neg.txt"
+    run ss-m-neg "$prog" -ss HS25 --errmodel "$W/ss_m_neg.txt" -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    ne "a negative count is an error" 0 "$RC"
+    grep -v 'R2' "$W/ss_m_nov6.txt" > "$W/ss_m_r1only.txt"
+    run ss-m-r1 "$prog" -ss HS25 --errmodel "$W/ss_m_r1only.txt" -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    ok "a model without R2 lines does for single-end reads" "$RC" "$(lasterr ss-m-r1)"
+    run ss-m-r2 "$prog" -ss HS25 --errmodel "$W/ss_m_r1only.txt" -p -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    if [ "$RC" -ne 0 ] && grep -q 'no R2 lines.*-p' "$W/ss-m-r2.err"; then pass "  ... but not for paired-end reads, which is said"; else fail "  ... but not for paired-end reads, which is said" "$(lasterr ss-m-r2)"; fi
+    run ss-m-prof "$prog" -ss HS25 --errmodel "$SRCDIR/seqsim_profiles/HiSeq2500L125R1.txt" -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    if [ "$RC" -ne 0 ] && grep -q 'not a seqSim error model' "$W/ss-m-prof.err"; then pass "a quality profile given as an error model is refused"; else fail "a quality profile given as an error model is refused" "$(lasterr ss-m-prof)"; fi
+    sed '1s/1$/2/' "$W/ss_m_nov6.txt" > "$W/ss_m_v2.txt"
+    run ss-m-v2 "$prog" -ss HS25 --errmodel "$W/ss_m_v2.txt" -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    ne "a later version of the model format is refused" 0 "$RC"
+    { cat "$W/ss_m_nov6.txt"; grep "^del$(printf '\t')R1" "$W/ss_m_nov6.txt"; } > "$W/ss_m_dup.txt"
+    run ss-m-dup "$prog" -ss HS25 --errmodel "$W/ss_m_dup.txt" -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    ne "a line given twice is refused" 0 "$RC"
+    { cat "$W/ss_m_nov6.txt"; grep "^bases$(printf '\t')R2" "$W/ss_m_nov6.txt"; } > "$W/ss_m_dupb.txt"
+    run ss-m-dupb "$prog" -ss HS25 --errmodel "$W/ss_m_dupb.txt" -p -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    ne "  ... a bases line too" 0 "$RC"
+    printf '#seqSim error model 1\nbases\tR1\t0\t0\t0\t0\nsubst\tR1\t%s\n' "$(echo $Z12 | tr ' ' '\t')" > "$W/ss_m_empty.txt"
+    run ss-m-empty "$prog" -ss HS25 --errmodel "$W/ss_m_empty.txt" -l 50 --seed 1 -o "$W/ss_m_x" "$FR"
+    ne "a model without bases is refused" 0 "$RC"
+
     # --- every built-in profile ----------------------------------------------
     local sys plen r2 nbad=0 line
-    while IFS=$'\t' read -r sys _ plen _ r2; do
+    while IFS=$'\t' read -r sys _ plen _ r2 _; do
 	"$prog" -q -ss "$sys" -l "$plen" --seed 1 -o "$W/ss_sys" "$FR" 2>/dev/null \
 	    && [ "$(fq_lenset "$W/ss_sys.fq")" = "$plen," ] || { nbad=$((nbad+1)); echo "  $sys $plen se" >> "$W/ss-sys.err"; }
 	if [ "$r2" != "-" ]; then
@@ -1435,6 +1752,14 @@ test_seqSim() {
 		eq "the same reads as art_illumina -rs, $label" "$(c_md5 "$W/ss_art.fq")" "$(c_md5 "$W/ss_vsart.fq")"
 	    fi
 	done
+	# a system measured with seqProf: art_illumina given its files and indel
+	# rates writes the reads of seqSim -ss X --art-errors
+	local pf="$SRCDIR/seqsim_profiles/NovaSeq6000L151"
+	"$art" -1 "${pf}R1.txt" -2 "${pf}R2.txt" -ir 6.25e-06 -dr 7.88e-06 -ir2 8.04e-06 -dr2 9.87e-06 \
+	       -amp -na -p -l 75 -c 1 -rs 78 -i "$W/ss_ampp.fa" -o "$W/ss_art6" >/dev/null 2>&1
+	"$prog" -q -amp -ss NOV6 --art-errors -p -l 75 -c 1 --seed 78 -o "$W/ss_vsart6" "$W/ss_ampp.fa" 2>/dev/null
+	eq "the same reads as art_illumina with the NOV6 files and rates: -ss NOV6 --art-errors" \
+	   "$(c_md5 "$W/ss_art61.fq") $(c_md5 "$W/ss_art62.fq")" "$(c_md5 "$W/ss_vsart61.fq") $(c_md5 "$W/ss_vsart62.fq")"
 	# a pair dropped for its Ns, whose indels left the template too short:
 	# art_illumina drops it without drawing the indels again
 	cat > "$W/ss_nshort.fa" <<'EOFA'
@@ -1825,6 +2150,28 @@ test_gargammel() {
 	    fi
 	done
 	eq "--sim $sm accepts the 11 -ss systems of art_illumina at their longest read length" "11" "$nok${nbad:+ (failed:$nbad)}"
+	# the systems measured with seqProf: seqSim knows them as -ss, art_illumina
+	# gets their profile files and their indel rates
+	nok=0; nbad=""
+	for sy in NOV6:151:NovaSeq6000L151:6.25e-06 NOVX:150:NovaSeqXL150:8.16e-06 AVTI:150:AVITIL150:2.39e-06 \
+		  BGI5:100:BGISEQ500L100:6.37e-06 G400:150:DNBSEQG400L150:1.73e-05; do
+	    local len pf ir
+	    IFS=: read -r sy len pf ir <<< "$sy"
+	    if perl "$prog" --mock --sim $sm -ss $sy --comp 0,0,1 -n 100 -l 35 -rl $len \
+		    -o "$W/ssmock" "$IN" >"$W/garg-ssmock.out" 2>"$W/garg-ssmock.err"; then
+		if [ $sm = seqsim ] && grep -q -- "-ss $sy .*-l $len " "$W/garg-ssmock.err" && ! grep -q -- " -ir " "$W/garg-ssmock.err"; then
+		    nok=$((nok+1))
+		elif [ $sm = art ] && grep -q -- "-1 '*$GARGDIR/src/seqsim_profiles/${pf}R1.txt'* -2 '*$GARGDIR/src/seqsim_profiles/${pf}R2.txt'* .*-ir $ir " "$W/garg-ssmock.err" \
+		     && ! grep -v '^WARNING' "$W/garg-ssmock.err" | grep -q -- " -ss " && grep -q "do not follow the measured error model of $sy" "$W/garg-ssmock.err"; then
+		    nok=$((nok+1))
+		else
+		    nbad="$nbad $sy"
+		fi
+	    else
+		nbad="$nbad $sy"
+	    fi
+	done
+	eq "--sim $sm accepts NOV6, NOVX, AVTI, BGI5 and G400 at their longest read length$([ $sm = art ] && echo ', and warns that art_illumina does not follow their error model')" "5" "$nok${nbad:+ (failed:$nbad)}"
     done
     if [ -n "$sims" ]; then
 	sm=${sims##* }
@@ -1853,6 +2200,24 @@ test_gargammel() {
 	else
 	    fail "-ss GA1: --sim seqsim and --sim art give the same 44bp reads" "$(lasterr garg-ga1-art)"
 	fi
+	# the systems measured with seqProf reach art_illumina as files and rates,
+	# which gives the reads of seqSim -ss X --art-errors on the same amplicons
+	# with the same seed (not those of --sim seqsim, which uses the system's
+	# error model)
+	for sy in NOV6:150 NOVX:150 AVTI:150 BGI5:100 G400:150; do
+	    local rl artseed
+	    IFS=: read -r sy rl <<< "$sy"
+	    run garg-$sy-art perl "$prog" --sim art -ss $sy -rl $rl --comp 0,0,1 -n 100 -l 35 --seed 6 -o "$W/${sy}art" "$IN"
+	    artseed=$(grep 'running cmd .*art_illumina' "$W/garg-$sy-art.err" | sed -n 's/.* -rs \([0-9]*\) .*/\1/p' | head -1)
+	    if [ -s "$W/${sy}art_s1.fq.gz" ] && [ -n "$artseed" ]; then
+		"$SRCDIR/seqSim" -q -amp -ss $sy --art-errors -p -l $rl -c 1 --seed "$artseed" -o "$W/${sy}ae" "$W/${sy}art_a.fa.gz" 2>/dev/null
+		eq "-ss $sy: --sim art gives the ${rl}bp reads of seqSim -ss $sy --art-errors, indels included" \
+		   "$(gzip -cd "$W/${sy}art_s1.fq.gz" | md5sum) $(gzip -cd "$W/${sy}art_s2.fq.gz" | md5sum)" \
+		   "$(md5sum < "$W/${sy}ae1.fq") $(md5sum < "$W/${sy}ae2.fq")"
+	    else
+		fail "-ss $sy: --sim art gives the ${rl}bp reads of seqSim -ss $sy --art-errors, indels included" "$(lasterr garg-$sy-art)"
+	    fi
+	done
     fi
 
     # --- --sim seqsim -----------------------------------------------------
@@ -1869,6 +2234,14 @@ test_gargammel() {
     fi
     run garg-sim-bad perl "$prog" --mock --sim foo $SEEDARGS -o "$W/simbad" "$IN"
     ne "an unknown --sim is refused" 0 "$RC"
+    # a system measured with seqProf: seqSim uses its built-in error model
+    run garg-nov6-ss perl "$prog" --sim seqsim -ss NOV6 -rl 150 --comp 0,0,1 -n 100 -l 35 --seed 6 -o "$W/nov6ss" "$IN"
+    if [ "$RC" -eq 0 ] && grep -q 'error model of NOV6 (built-in)' "$W/garg-nov6-ss.err" \
+       && [ "$(gzip -cd "$W/nov6ss_s2.fq.gz" 2>/dev/null | awk 'NR%4==2{print length($0)}' | sort -u)" = 150 ]; then
+	pass "--sim seqsim -ss NOV6 simulates 150bp pairs with the built-in NOV6 error model"
+    else
+	fail "--sim seqsim -ss NOV6 simulates 150bp pairs with the built-in NOV6 error model" "$(lasterr garg-nov6-ss)"
+    fi
 
     # --- the order of the files in a directory must not matter -------------
     # The derived seeds (seed + counter), the choice of the contaminant of
@@ -2021,6 +2394,39 @@ test_gargammel() {
     fi
     pass "seqProf profiles reads simulated by seqSim"
     local PP="--comp 0,0,1 -n 200 -l 40 --seed 77"
+    # the same profiles without an error model (whether or not seqProf wrote
+    # one), with a hand-written one, and with seqProf's if it wrote one
+    cp "$W/myprofR1.txt" "$W/noemR1.txt"; cp "$W/myprofR2.txt" "$W/noemR2.txt"
+    cp "$W/myprofR1.txt" "$W/hemR1.txt"; cp "$W/myprofR2.txt" "$W/hemR2.txt"
+    printf '#seqSim error model 1\nbases\tR1\t100\t100\t100\t100\nsubst\tR1\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\t11\t12\nins\tR1\t1\t1\ndel\tR1\t2\t1\nbases\tR2\t100\t100\t100\t100\nsubst\tR2\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\nins\tR2\ndel\tR2\n' > "$W/hemerrmodel.txt"
+    for sm in $sims; do
+	run garg-pp-em-$sm perl "$prog" --mock --sim $sm --profile-prefix "$W/hem" $PP -o "$W/ppm" "$IN"
+	if [ $sm = seqsim ]; then
+	    if [ "$RC" -eq 0 ] && grep 'src/seqSim ' "$W/garg-pp-em-$sm.err" | grep -q -- "-1 $W/hemR1.txt -2 $W/hemR2.txt .*--errmodel $W/hemerrmodel.txt "; then
+		pass "--sim seqsim --profile-prefix P hands Perrmodel.txt to seqSim (--errmodel)"
+	    else
+		fail "--sim seqsim --profile-prefix P hands Perrmodel.txt to seqSim (--errmodel)" "$(lasterr garg-pp-em-$sm)"
+	    fi
+	else
+	    if [ "$RC" -eq 0 ] && grep -q 'errmodel.txt is not used' "$W/garg-pp-em-$sm.err" && ! grep -q -- '--errmodel' "$W/garg-pp-em-$sm.err"; then
+		pass "--sim art --profile-prefix P warns that Perrmodel.txt is not used"
+	    else
+		fail "--sim art --profile-prefix P warns that Perrmodel.txt is not used" "$(lasterr garg-pp-em-$sm)"
+	    fi
+	fi
+	run garg-pp-noem-$sm perl "$prog" --mock --sim $sm --profile-prefix "$W/noem" $PP -o "$W/ppm" "$IN"
+	if [ "$RC" -eq 0 ] && ! grep -q -- '--errmodel\|errmodel\.txt' "$W/garg-pp-noem-$sm.err"; then
+	    pass "--sim $sm --profile-prefix without an error model file: no --errmodel, no warning"
+	else
+	    fail "--sim $sm --profile-prefix without an error model file: no --errmodel, no warning" "$(lasterr garg-pp-noem-$sm)"
+	fi
+    done
+    run garg-pp-hem perl "$prog" --sim seqsim --profile-prefix "$W/hem" $PP -o "$W/pphem" "$IN"
+    if [ "$RC" -eq 0 ] && grep -q "error model $W/hemerrmodel.txt: measured substitution types" "$W/garg-pp-hem.err"; then
+	pass "  ... and seqSim simulates with it"
+    else
+	fail "  ... and seqSim simulates with it" "$(lasterr garg-pp-hem)"
+    fi
     for sm in $sims; do
 	run garg-pp-mock-$sm perl "$prog" --mock --sim $sm --profile-prefix "$W/myprof" $PP -o "$W/ppm" "$IN"
 	if [ "$RC" -eq 0 ] && grep -q -- "-1 $W/myprofR1.txt -2 $W/myprofR2.txt .*-l 60 " "$W/garg-pp-mock-$sm.err" \
@@ -2051,8 +2457,17 @@ test_gargammel() {
     ok "a paired-end simulation with --profile-prefix runs (--sim seqsim)" "$RC" "$(lasterr garg-pp-ss1)"
     eq "  ... with 60bp reads" "60," \
        "$(gzip -cd "$W/ppss_s1.fq.gz" 2>/dev/null | awk 'NR%4==2{print length($0)}' | sort -n -u | tr '\n' ',')"
+    if [ -s "$W/myproferrmodel.txt" ]; then
+	if grep -q "error model $W/myproferrmodel.txt" "$W/garg-pp-ss1.err"; then
+	    pass "  ... and seqProf's error model"
+	else
+	    fail "  ... and seqProf's error model" "$(lasterr garg-pp-ss1)"
+	fi
+    fi
     if [ -n "$HAVEART" ]; then
-	run garg-pp-art perl "$prog" --sim art --profile-prefix "$W/myprof" $PP -o "$W/ppart" "$IN"
+	# art_illumina has no error model: compared on the profiles alone
+	run garg-pp-ss0 perl "$prog" --sim seqsim --profile-prefix "$W/noem" $PP -o "$W/ppss" "$IN"
+	run garg-pp-art perl "$prog" --sim art --profile-prefix "$W/noem" $PP -o "$W/ppart" "$IN"
 	eq "--profile-prefix: --sim art and --sim seqsim give the same reads" \
 	   "$(gzip -cd "$W/ppart_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/ppart_s2.fq.gz" 2>/dev/null | md5sum)" \
 	   "$(gzip -cd "$W/ppss_s1.fq.gz" 2>/dev/null | md5sum) $(gzip -cd "$W/ppss_s2.fq.gz" 2>/dev/null | md5sum)"

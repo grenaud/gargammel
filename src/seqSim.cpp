@@ -26,6 +26,12 @@
  * the same seed seqSim writes the same reads.  The built-in quality profiles
  * are ART's, embedded from src/seqsim_profiles/ (see seqSimProfiles.h).
  *
+ * Not from ART: the measured error model (--errmodel, and the built-in models
+ * of the systems profiled with seqProf), which draws substitution types and
+ * indel events of measured rates and lengths in place of art_illumina's
+ * uniform substitutions and 1bp indels.  It has its own code path and draws;
+ * whenever it is not in use, the reads are art_illumina's as above.
+ *
  * This program is free software: you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the Free
  * Software Foundation, either version 3 of the License, or (at your option)
@@ -35,6 +41,7 @@
  * Public License for more details: <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cmath>
@@ -94,6 +101,13 @@ static void fatal(const string& msg){
 
 static const int32_t ART_RAND_MAX = 2147483647;
 
+// keeps a rarely taken path out of the loop that calls it
+#if defined(__GNUC__)
+#define SEQSIM_NOINLINE __attribute__((noinline))
+#else
+#define SEQSIM_NOINLINE
+#endif
+
 class GlibcRand {
 public:
     explicit GlibcRand(unsigned int seed=1){ srand(seed); }
@@ -101,6 +115,7 @@ public:
     // glibc srand(): a Lehmer generator fills the state, then 310 values
     // are discarded.  A seed of 0 behaves like 1.
     void srand(unsigned int seed){
+        uint32_t r[31];
         r[0] = (seed == 0) ? 1u : seed;
         for(int i=1; i<31; i++){
             int32_t prev = (int32_t)r[i-1];
@@ -110,29 +125,100 @@ public:
             if(word < 0) word += 2147483647;
             r[i] = (uint32_t)word;
         }
-        f = 3;
-        rear = 0;
-        for(int i=0; i<310; i++) rand();
+        // glibc's ring buffer: x[n] = r[f] + r[rear] is stored in r[f]
+        size_t f = 3, rear = 0;
+        for(int i=0; i<310; i++){
+            r[f] += r[rear];
+            if(++f >= 31) f = 0;
+            if(++rear >= 31) rear = 0;
+        }
+        // the same state laid out linearly, oldest first: x[0] = x[n-31]
+        // is r[f], x[28] = x[n-3] is r[rear]
+        for(size_t k=0; k<HIST; k++) x[k] = r[(f + k) % 31];
+        pos = end = HIST;
     }
 
     // x[n] = x[n-3] + x[n-31] (mod 2^32), returning x[n] >> 1
     inline int32_t rand(){
-        uint32_t v = r[f] + r[rear];
-        r[f] = v;
-        if(++f >= 31) f = 0;
-        if(++rear >= 31) rear = 0;
-        return (int32_t)(v >> 1);
+        if(pos == end) refill();
+        return (int32_t)(x[pos++] >> 1);
     }
 
     // ART's r_prob(): uniform on [0,1], both ends included
     inline double prob(){ return rand() / (double)ART_RAND_MAX; }
 
+    // Draws one value at a time, j = 0, 1, ..., n-1, and stops after the
+    // first one with rand() <= thr[j]; returns that j, or n when none passed
+    // (all n draws are then used up).  The same draws, in the same order, as
+    // calling rand() in a loop.
+    inline size_t first_le(const int32_t* thr, size_t n){
+        size_t j = 0;
+        while(j < n){
+            if(pos == end) refill();
+            size_t m = end - pos;
+            if(m > n - j) m = n - j;
+            const uint32_t* p = x + pos;
+            const int32_t* t = thr + j;
+            size_t k = 0;
+            // eight at a time, without a branch per draw, until a group
+            // holds a draw that passes; then one at a time from there
+            for(; k + 8 <= m; k += 8){
+                unsigned hit = 0;
+                for(size_t u=0; u<8; u++) hit |= (unsigned)((int32_t)(p[k+u] >> 1) <= t[k+u]);
+                if(hit) break;
+            }
+            for(; k<m; k++){
+                if((int32_t)(p[k] >> 1) <= t[k]){ pos += k + 1; return j + k; }
+            }
+            pos += m;
+            j += m;
+        }
+        return n;
+    }
+
+    // For hot loops: the read position copied into a local, so that it
+    // stays in a register however the loop stores to memory; written back
+    // when the cursor goes out of scope.  Same values, same order as rand().
+    class Cursor {
+    public:
+        explicit Cursor(GlibcRand& gen) : g(gen), p(gen.pos), e(gen.end), x(gen.x) {}
+        ~Cursor(){ g.pos = p; }
+        inline int32_t rand(){
+            if(p == e){ g.pos = p; g.refill(); p = g.pos; e = g.end; }
+            return (int32_t)(x[p++] >> 1);
+        }
+        inline double prob(){ return rand() / (double)ART_RAND_MAX; }
+    private:
+        Cursor(const Cursor&);
+        Cursor& operator=(const Cursor&);
+        GlibcRand& g;
+        size_t p, e;
+        const uint32_t* x;
+    };
+
 private:
-    // the indices are size_t, not int, so that a store into r cannot alias
-    // them and force the compiler to reload them on every draw
-    uint32_t r[31];
-    size_t f;
-    size_t rear;
+    // The generator runs ahead in blocks: x[pos..end) are values computed
+    // but not handed out yet, each block followed on from the 31 values
+    // before it.  Values are handed out in the order they are computed, so
+    // the stream is exactly glibc's.
+    static const size_t HIST  = 31;
+    static const size_t BLOCK = 3 * 682;   // a multiple of 3
+    uint32_t x[HIST + BLOCK];
+    size_t pos, end;
+
+    // x[i] = x[i-3] + x[i-31], with the three running lags kept in
+    // registers rather than read back from the values just stored
+    SEQSIM_NOINLINE void refill(){
+        memmove(x, x + end - HIST, HIST * sizeof(uint32_t));
+        uint32_t a = x[HIST-3], b = x[HIST-2], c = x[HIST-1];
+        for(size_t i=HIST; i<HIST+BLOCK; i+=3){
+            a += x[i-HIST];   x[i]   = a;
+            b += x[i+1-HIST]; x[i+1] = b;
+            c += x[i+2-HIST]; x[i+2] = c;
+        }
+        pos = HIST;
+        end = HIST + BLOCK;
+    }
 };
 
 // ART's art_floor_nonneg() and art_ceil_nonneg(), for non-negative values
@@ -228,11 +314,11 @@ public:
             if(!skip_to_header()) return false;
             if(!read_line(header)) return false;
             if(header.empty()) continue;
-            string line;
             while(peek() >= 0 && peek() != '>'){
-                if(!read_line(line)) break;
-                if(!line.empty() && line[line.size()-1] == '\r') line.resize(line.size()-1);
-                seq.append(line);
+                // the line goes straight onto seq, less a trailing '\r'
+                size_t start = seq.size();
+                if(!append_line(seq)) break;
+                if(seq.size() > start && seq[seq.size()-1] == '\r') seq.resize(seq.size()-1);
             }
             return true;
         }
@@ -285,6 +371,10 @@ private:
     }
     bool read_line(string& line){
         line.clear();
+        return append_line(line);
+    }
+    // appends the rest of the line, without its '\n', to out
+    bool append_line(string& out){
         bool got = false;
         for(;;){
             if(bpos >= blen && !fill()) return got;
@@ -292,11 +382,11 @@ private:
             const void* nl = memchr(&buf[bpos], '\n', blen - bpos);
             if(nl != NULL){
                 size_t idx = (size_t)((const char*)nl - &buf[0]);
-                line.append(&buf[bpos], idx - bpos);
+                out.append(&buf[bpos], idx - bpos);
                 bpos = idx + 1;
                 return true;
             }
-            line.append(&buf[bpos], blen - bpos);
+            out.append(&buf[bpos], blen - bpos);
             bpos = blen;
         }
     }
@@ -314,7 +404,7 @@ private:
 
 class OutSink {
 public:
-    OutSink() : fd(-1), gz(false), level(6), threads(1), name("") {}
+    OutSink() : fd(-1), gz(false), level(6), threads(1), name(""), buf(NULL), len(0), cap(0), limit(PLAINBUF) {}
     // A destructor must not throw: while an error unwinds the stack, close()
     // would flush again, and a failed compression block rethrows its error
     // from the future, which ends in std::terminate.  So during an error the
@@ -323,9 +413,11 @@ public:
     ~OutSink(){
         if(std::uncaught_exception()){
             if(fd >= 0){ ::close(fd); fd = -1; }
+            free(buf);
             return;
         }
         try{ close(); }catch(...){}
+        free(buf);
     }
 
     void open(const string& spec, bool compress, int lvl, int nthreads){
@@ -341,15 +433,30 @@ public:
             fd = ::open(spec.c_str(), O_WRONLY|O_CREAT|O_TRUNC, 0666);
             if(fd < 0) fatal("cannot open output file "+spec+": "+strerror(errno));
         }
-        buf.reserve(gz ? GZBLOCK : PLAINBUF);
+        limit = gz ? GZBLOCK : PLAINBUF;
+        grow(limit);
         g_open_outputs.push_back(spec);
     }
 
     bool is_open() const { return fd >= 0; }
 
+    // A record is written straight into the buffer: room(n) gives space for
+    // n bytes at its end, commit(p) ends the record at p.  The buffer goes
+    // out once it holds `limit` bytes or more, after the record that reached
+    // that, so the blocks are the same as with write().
+    inline char* room(size_t n){
+        if(cap - len < n) grow(len + n);
+        return buf + len;
+    }
+    inline void commit(const char* p){
+        len = (size_t)(p - buf);
+        if(len >= limit) flush_block();
+    }
+
     inline void write(const char* s, size_t n){
-        buf.append(s, n);
-        if(buf.size() >= (gz ? GZBLOCK : PLAINBUF)) flush_block();
+        char* p = room(n);
+        memcpy(p, s, n);
+        commit(p + n);
     }
 
     void close(){
@@ -373,19 +480,31 @@ private:
     int level;
     int threads;
     string name;
-    string buf;
+    char* buf;          // malloc()ed, len bytes used of cap
+    size_t len, cap;
+    size_t limit;
     deque< future<string> > pending;
 
-    static string deflate_block(const string& in, int lvl){
+    void grow(size_t need){
+        size_t ncap = cap ? cap : limit;
+        while(ncap < need) ncap *= 2;
+        if(ncap == cap) return;
+        char* nb = (char*)realloc(buf, ncap);
+        if(nb == NULL) throw bad_alloc();
+        buf = nb;
+        cap = ncap;
+    }
+
+    static string deflate_block(const char* in, size_t n, int lvl){
         z_stream zs;
         memset(&zs, 0, sizeof(zs));
         // windowBits 15+16: a gzip header and trailer around raw deflate
         if(deflateInit2(&zs, lvl, Z_DEFLATED, 15+16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
             throw runtime_error("zlib could not start compressing (deflateInit2 failed)");
         string out;
-        out.resize(deflateBound(&zs, (uLong)in.size()));
-        zs.next_in   = (Bytef*)in.data();
-        zs.avail_in  = (uInt)in.size();
+        out.resize(deflateBound(&zs, (uLong)n));
+        zs.next_in   = (Bytef*)in;
+        zs.avail_in  = (uInt)n;
         zs.next_out  = (Bytef*)&out[0];
         zs.avail_out = (uInt)out.size();
         if(deflate(&zs, Z_FINISH) != Z_STREAM_END){ deflateEnd(&zs); throw runtime_error("zlib could not compress a block (deflate failed)"); }
@@ -413,29 +532,33 @@ private:
     }
 
     void flush_block(){
-        if(buf.empty()) return;
+        if(len == 0) return;
         if(!gz){
-            raw_write(buf.data(), buf.size());
-            buf.clear();
+            raw_write(buf, len);
+            len = 0;
             return;
         }
         if(threads <= 1){
-            string z = deflate_block(buf, level);
+            string z = deflate_block(buf, len, level);
             raw_write(z.data(), z.size());
-            buf.clear();
+            len = 0;
             return;
         }
         while((int)pending.size() >= threads) write_pending_front();
-        shared_ptr<string> block = make_shared<string>();
-        block->swap(buf);
-        buf.reserve(GZBLOCK);
+        // the block goes to the compressing thread, which frees it (and
+        // should the shared_ptr fail to be made, it frees it at once)
+        char* b = buf;
+        size_t n = len;
+        buf = NULL; len = 0; cap = 0;
+        shared_ptr<char> block(b, free);
+        grow(limit);
         int lvl = level;
         try{
-            pending.push_back(async(launch::async, [block, lvl](){ return deflate_block(*block, lvl); }));
+            pending.push_back(async(launch::async, [block, n, lvl](){ return deflate_block(block.get(), n, lvl); }));
         }catch(const system_error&){
             // no thread to be had: compress this block here, in order
             while(!pending.empty()) write_pending_front();
-            string z = deflate_block(*block, lvl);
+            string z = deflate_block(block.get(), n, lvl);
             raw_write(z.data(), z.size());
         }
     }
@@ -457,9 +580,9 @@ static const int MAX_QUAL = 93;
 struct PosDist {
     vector<int32_t> rmax;        // largest r whose cc is <= the breakpoint
     vector<unsigned char> qual;
-    vector<unsigned char> lut;   // per bucket of 2^LUT_SHIFT values of r, or LUT_NONE
 };
 static const int LUT_SHIFT = 20;
+static const uint32_t LUT_NBUCKET = ((uint32_t)ART_RAND_MAX >> LUT_SHIFT) + 1;
 static const unsigned char LUT_NONE = 255;
 
 static inline size_t dist_index(const PosDist& d, int32_t r){
@@ -469,16 +592,13 @@ static inline size_t dist_index(const PosDist& d, int32_t r){
     return idx;
 }
 
-static inline int dist_lookup(const PosDist& d, int32_t r){
-    unsigned char q = d.lut[(uint32_t)r >> LUT_SHIFT];
-    if(q != LUT_NONE) return q;
-    return d.qual[dist_index(d, r)];
-}
-
 struct Profile {
     string desc;
     vector< map<unsigned int, unsigned short> > maps;
     vector<PosDist> pos;
+    // the bucket tables of all positions in one array, LUT_NBUCKET entries
+    // per position: the quality of every r in the bucket, or LUT_NONE
+    vector<unsigned char> lut;
 };
 
 // art_illumina's empdist::read_emp_dist() with the combined ('.') profile:
@@ -571,8 +691,9 @@ static inline unsigned int draw_cc(int32_t r){
 }
 
 static void finalize_profile(Profile& prof){
-    const uint32_t nbucket = ((uint32_t)ART_RAND_MAX >> LUT_SHIFT) + 1;
+    const uint32_t nbucket = LUT_NBUCKET;
     prof.pos.assign(prof.maps.size(), PosDist());
+    prof.lut.assign(prof.maps.size() * (size_t)nbucket, LUT_NONE);
     for(size_t i=0; i<prof.maps.size(); i++){
         PosDist& d = prof.pos[i];
         for(map<unsigned int, unsigned short>::const_iterator it=prof.maps[i].begin(); it!=prof.maps[i].end(); ++it){
@@ -581,36 +702,67 @@ static void finalize_profile(Profile& prof){
             d.rmax.push_back(last_true([key](int32_t r){ return draw_cc(r) <= key; }));
             d.qual.push_back((unsigned char)it->second);
         }
-        d.lut.assign(nbucket, LUT_NONE);
+        unsigned char* lut = &prof.lut[i * (size_t)nbucket];
         for(uint32_t b=0; b<nbucket; b++){
             int32_t lo = (int32_t)(b << LUT_SHIFT);
             int32_t hi = (int32_t)min((uint32_t)ART_RAND_MAX, lo + (1u << LUT_SHIFT) - 1);
             size_t a = dist_index(d, lo), z = dist_index(d, hi);
-            if(a == z && d.qual[a] < LUT_NONE) d.lut[b] = d.qual[a];
+            if(a == z && d.qual[a] < LUT_NONE) lut[b] = d.qual[a];
         }
     }
 }
 
 // The built-in profiles of art_illumina -ss, by system and profile length
-// (empdist::setdist()).  MinS has a first-read profile only.
-struct BuiltIn { const char* sys; const char* longname; int len; const char* r1; const char* r2; };
+// (empdist::setdist()).  MinS has a first-read profile only.  `model` names
+// the embedded error model of the systems measured with seqProf (used unless
+// --art-errors is given), NULL for art_illumina's systems.
+struct BuiltIn { const char* sys; const char* longname; int len; const char* r1; const char* r2; const char* model; };
 static const BuiltIn BUILTINS[] = {
-    { "GA1",  "Genome Analyzer I",     36,  "EmpR36R1",              "EmpR36R2" },
-    { "GA1",  "Genome Analyzer I",     44,  "EmpR44R1",              "EmpR44R2" },
-    { "GA2",  "Genome Analyzer II",    50,  "EmpR50R1",              "EmpR50R2" },
-    { "GA2",  "Genome Analyzer II",    75,  "EmpR75R1",              "EmpR75R2" },
-    { "HS10", "HiSeq 1000",            100, "Emp100R1",              "Emp100R2" },
-    { "HS20", "HiSeq 2000",            100, "HiSeq2kL100R1",         "HiSeq2kL100R2" },
-    { "HS25", "HiSeq 2500",            125, "HiSeq2500L125R1",       "HiSeq2500L125R2" },
-    { "HS25", "HiSeq 2500",            150, "HiSeq2500L150R1filter", "HiSeq2500L150R2filter" },
-    { "HSXn", "HiSeqX v2.5 PCR free",  150, "HiSeqXPCRfreeL150R1",   "HiSeqXPCRfreeL150R2" },
-    { "HSXt", "HiSeqX v2.5 TruSeq",    150, "HiSeqXtruSeqL150R1",    "HiSeqXtruSeqL150R2" },
-    { "MinS", "MiniSeq TruSeq",        50,  "MiniSeqTruSeqL50",      NULL },
-    { "MSv1", "MiSeq v1",              250, "EmpMiSeq250R1",         "EmpMiSeq250R2" },
-    { "MSv3", "MiSeq v3",              250, "MiSeqv3L250R1",         "MiSeqv3L250R2" },
-    { "NS50", "NextSeq 500 v2",        75,  "NextSeq500v2L75R1",     "NextSeq500v2L75R2" },
+    { "GA1",  "Genome Analyzer I",     36,  "EmpR36R1",              "EmpR36R2",              NULL },
+    { "GA1",  "Genome Analyzer I",     44,  "EmpR44R1",              "EmpR44R2",              NULL },
+    { "GA2",  "Genome Analyzer II",    50,  "EmpR50R1",              "EmpR50R2",              NULL },
+    { "GA2",  "Genome Analyzer II",    75,  "EmpR75R1",              "EmpR75R2",              NULL },
+    { "HS10", "HiSeq 1000",            100, "Emp100R1",              "Emp100R2",              NULL },
+    { "HS20", "HiSeq 2000",            100, "HiSeq2kL100R1",         "HiSeq2kL100R2",         NULL },
+    { "HS25", "HiSeq 2500",            125, "HiSeq2500L125R1",       "HiSeq2500L125R2",       NULL },
+    { "HS25", "HiSeq 2500",            150, "HiSeq2500L150R1filter", "HiSeq2500L150R2filter", NULL },
+    { "HSXn", "HiSeqX v2.5 PCR free",  150, "HiSeqXPCRfreeL150R1",   "HiSeqXPCRfreeL150R2",   NULL },
+    { "HSXt", "HiSeqX v2.5 TruSeq",    150, "HiSeqXtruSeqL150R1",    "HiSeqXtruSeqL150R2",    NULL },
+    { "MinS", "MiniSeq TruSeq",        50,  "MiniSeqTruSeqL50",      NULL,                    NULL },
+    { "MSv1", "MiSeq v1",              250, "EmpMiSeq250R1",         "EmpMiSeq250R2",         NULL },
+    { "MSv3", "MiSeq v3",              250, "MiSeqv3L250R1",         "MiSeqv3L250R2",         NULL },
+    { "NS50", "NextSeq 500 v2",        75,  "NextSeq500v2L75R1",     "NextSeq500v2L75R2",     NULL },
+    // Not from ART: measured by seqProf on Genome in a Bottle HG002 data, see
+    // src/seqsim_profiles/README.md.
+    { "NOV6", "NovaSeq 6000",          151, "NovaSeq6000L151R1",     "NovaSeq6000L151R2",     "NovaSeq6000L151errmodel" },
+    { "NOVX", "NovaSeq X",             150, "NovaSeqXL150R1",        "NovaSeqXL150R2",        "NovaSeqXL150errmodel" },
+    { "AVTI", "Element AVITI",         150, "AVITIL150R1",           "AVITIL150R2",           "AVITIL150errmodel" },
+    { "BGI5", "BGISEQ-500",            100, "BGISEQ500L100R1",       "BGISEQ500L100R2",       "BGISEQ500L100errmodel" },
+    { "G400", "DNBSEQ-G400",           150, "DNBSEQG400L150R1",      "DNBSEQG400L150R2",      "DNBSEQG400L150errmodel" },
 };
 static const int NBUILTINS = sizeof(BUILTINS)/sizeof(BUILTINS[0]);
+
+// Default insertion and deletion rates (per base; first read, then second
+// read) of the systems whose profiles were measured by seqProf rather than
+// taken from ART, for art_illumina's indel model (--art-errors): the rates of
+// inserted and deleted bases seqProf observed in the same data.  They are used
+// unless -ir/-dr/-ir2/-dr2 or --noindel are given.  The ART systems keep
+// art_illumina's defaults (-ir 9e-5 -dr 1.1e-4 -ir2 1.5e-4 -dr2 2.3e-4).
+struct SystemIndels { const char* sys; double ir, dr, ir2, dr2; };
+static const SystemIndels SYSTEM_INDELS[] = {
+    { "NOV6", 6.25e-06, 7.88e-06, 8.04e-06, 9.87e-06 },
+    { "NOVX", 8.16e-06, 8.82e-06, 9.25e-06, 1.03e-05 },
+    { "AVTI", 2.39e-06, 2.02e-06, 2.31e-06, 1.77e-06 },
+    { "BGI5", 6.37e-06, 3.71e-06, 4.32e-06, 4.76e-06 },
+    { "G400", 1.73e-05, 2.61e-05, 2.48e-05, 3.3e-05  },
+};
+static const int NSYSTEM_INDELS = sizeof(SYSTEM_INDELS)/sizeof(SYSTEM_INDELS[0]);
+
+static const SystemIndels* system_indels(const string& sys){
+    for(int i=0; i<NSYSTEM_INDELS; i++)
+        if(sys == SYSTEM_INDELS[i].sys) return &SYSTEM_INDELS[i];
+    return NULL;
+}
 
 static string embedded_profile_text(const string& name){
     for(int i=0; i<seqSimNumEmbeddedProfiles; i++){
@@ -626,7 +778,7 @@ static string embedded_profile_text(const string& name){
     return "";
 }
 
-static string read_whole_file(const string& spec){
+static string read_whole_file(const string& spec, const string& what="the quality profile"){
     gzFile f;
     int fd = parse_fd_spec(spec, false);
     if(fd >= 0){
@@ -636,16 +788,16 @@ static string read_whole_file(const string& spec){
     }else{
         f = gzopen(spec.c_str(), "rb");
     }
-    if(f == NULL) fatal("cannot open the quality profile "+spec);
+    if(f == NULL) fatal("cannot open "+what+" "+spec);
     string out;
     vector<char> b(1<<16);
     int n;
     for(;;){
         n = gzread(f, &b[0], (unsigned)b.size());
-        if(n < 0) fatal("cannot read the quality profile "+spec);
+        if(n < 0) fatal("cannot read "+what+" "+spec);
         int errnum = Z_OK;  // checked after every read, as in the input reader (zlib 1.3.2 clears it)
         gzerror(f, &errnum);
-        if(errnum != Z_OK) fatal("the quality profile "+spec+" is truncated or corrupt");
+        if(errnum != Z_OK) fatal(what+" "+spec+" is truncated or corrupt");
         if(n == 0) break;
         out.append(&b[0], n);
     }
@@ -722,23 +874,46 @@ static void set_rate(int read_len, double p, vector<double>& rate, int max_num, 
     }
 }
 
-// rate[i] >= r_prob()  <=>  r <= thr[i]
+// rate[i] >= r_prob()  <=>  r <= thr[i].  The thresholds are kept in reverse
+// order, insR[j] = thr[n-1-j], since art_illumina tries the largest number of
+// indels first.
 struct IndelRates {
     vector<double> ins, del;
-    vector<int32_t> insT, delT;
+    vector<int32_t> insR, delR;
     void thresholds(){
-        insT.resize(ins.size());
-        delT.resize(del.size());
-        for(size_t i=0; i<ins.size(); i++){ double x = ins[i]; insT[i] = last_true([x](int32_t r){ return x >= r2prob(r); }); }
-        for(size_t i=0; i<del.size(); i++){ double x = del[i]; delT[i] = last_true([x](int32_t r){ return x >= r2prob(r); }); }
+        insR.resize(ins.size());
+        delR.resize(del.size());
+        for(size_t i=0; i<ins.size(); i++){ double x = ins[i]; insR[ins.size()-1-i] = last_true([x](int32_t r){ return x >= r2prob(r); }); }
+        for(size_t i=0; i<del.size(); i++){ double x = del[i]; delR[del.size()-1-i] = last_true([x](int32_t r){ return x >= r2prob(r); }); }
     }
 };
+
+// art_illumina's "for(i=n-1; i>=0; i--) if(r_prob() <= rate[i]) ...", drawing
+// for the i < lim only (i = n-1 down to 0 when lim >= n): the first i whose
+// draw passes, or -1 when none does.  One draw per i tried, as there.
+static inline int scan_rates(const vector<int32_t>& rev, int lim, GlibcRand& rng){
+    const int n = (int)rev.size();
+    const int top = (lim < n) ? lim : n;
+    if(top <= 0) return -1;
+    const size_t j0 = (size_t)(n - top);
+    const size_t j = j0 + rng.first_le(&rev[j0], (size_t)top);
+    return (j >= (size_t)n) ? -1 : n - 1 - (int)j;
+}
+
+// An indel of the measured error model (--errmodel), in read coordinates:
+// an insertion of `len` bases that become read bases pos..pos+len-1, or a
+// deletion of `len` template bases just before read base pos.  [lo, hi] is
+// what it takes up on a doubled axis (read base i at 2i+1, the boundary
+// before it at 2i), so that two events overlap, or touch, exactly when their
+// ranges meet.
+struct ModelEvent { int pos, len, lo, hi; bool ins; };
 
 // One read: its indels, keyed by alignment column as in art_illumina's
 // std::map<int,char> indel ('-' a deletion, a base an insertion).
 struct Read {
     vector<signed char> col;   // per column: 0 none, '-' or the inserted base
     vector<int> used;          // columns set, to reset col cheaply
+    vector<ModelEvent> ev;     // the indels of the error model path instead
     string seq;
     string qual;               // phred+33
     vector<int> q;
@@ -772,35 +947,34 @@ static inline signed char ins_base(short b){
 static int get_indel(Read& rd, const IndelRates& rt, int read_len, GlibcRand& rng){
     rd.clear_indels();
     int ins_len = 0, del_len = 0;
-    for(int i=(int)rt.del.size()-1; i>=0; i--){
-        if(rng.rand() <= rt.delT[i]){
-            // positions 1..read_len-2 only; art_illumina would loop forever
-            // if asked for more deletions than that
-            if(i + 1 > read_len - 2) continue;
-            del_len = i + 1;
-            for(int j=i; j>=0;){
-                int pos = (int)floor_nonneg((read_len - 1) * rng.prob());
-                if(pos == 0) continue;
-                if(!rd.has(pos)){ rd.set(pos, '-'); j--; }
-            }
-            break;
+    for(int top=(int)rt.delR.size();;){
+        int i = scan_rates(rt.delR, top, rng);
+        if(i < 0) break;
+        // positions 1..read_len-2 only; art_illumina would loop forever
+        // if asked for more deletions than that (the draw is used up and
+        // the next smaller number tried)
+        if(i + 1 > read_len - 2){ top = i; continue; }
+        del_len = i + 1;
+        for(int j=i; j>=0;){
+            int pos = (int)floor_nonneg((read_len - 1) * rng.prob());
+            if(pos == 0) continue;
+            if(!rd.has(pos)){ rd.set(pos, '-'); j--; }
         }
+        break;
     }
-    for(int i=(int)rt.ins.size()-1; i>=0; i--){
-        if((read_len - del_len - ins_len) < (i + 1)) continue;
-        if(rng.rand() <= rt.insT[i]){
-            ins_len = i + 1;
-            for(int j=i; j>=0;){
-                int pos = (int)floor_nonneg(rng.prob() * read_len);
-                if(!rd.has(pos)){
-                    signed char b = ins_base((short)ceil_nonneg(rng.prob() * 4));
-                    // art_illumina records nothing for a draw of exactly 0
-                    // (and then aborts on the short read); use an A instead
-                    rd.set(pos, b ? b : 'A');
-                    j--;
-                }
+    // no draw for the i with (read_len - del_len - ins_len) < (i + 1)
+    int i = scan_rates(rt.insR, read_len - del_len, rng);
+    if(i >= 0){
+        ins_len = i + 1;
+        for(int j=i; j>=0;){
+            int pos = (int)floor_nonneg(rng.prob() * read_len);
+            if(!rd.has(pos)){
+                signed char b = ins_base((short)ceil_nonneg(rng.prob() * 4));
+                // art_illumina records nothing for a draw of exactly 0
+                // (and then aborts on the short read); use an A instead
+                rd.set(pos, b ? b : 'A');
+                j--;
             }
-            break;
         }
     }
     return ins_len - del_len;
@@ -811,35 +985,40 @@ static int get_indel(Read& rd, const IndelRates& rt, int read_len, GlibcRand& rn
 static int get_indel_2(Read& rd, const IndelRates& rt, int read_len, GlibcRand& rng){
     rd.clear_indels();
     int ins_len = 0, del_len = 0;
-    for(int i=(int)rt.ins.size()-1; i>=0; i--){
-        if(rng.rand() <= rt.insT[i]){
-            ins_len = i + 1;
-            for(int j=i; j>=0;){
-                int pos = (int)floor_nonneg(rng.prob() * read_len);
-                if(!rd.has(pos)){
-                    signed char b = ins_base((short)ceil_nonneg(rng.prob() * 4));
-                    rd.set(pos, b ? b : 'A');
-                    j--;
-                }
+    int i = scan_rates(rt.insR, INT_MAX, rng);
+    if(i >= 0){
+        ins_len = i + 1;
+        for(int j=i; j>=0;){
+            int pos = (int)floor_nonneg(rng.prob() * read_len);
+            if(!rd.has(pos)){
+                signed char b = ins_base((short)ceil_nonneg(rng.prob() * 4));
+                rd.set(pos, b ? b : 'A');
+                j--;
             }
-            break;
         }
     }
-    for(int i=(int)rt.del.size()-1; i>=0; i--){
-        if(del_len == ins_len) break;
-        if((read_len - del_len - ins_len) < (i + 1)) continue;
-        if(rng.rand() <= rt.delT[i]){
-            int freepos = 0;
-            for(int k=1; k<=read_len-2; k++) if(!rd.has(k)) freepos++;
-            if(i + 1 > freepos) continue;   // would never terminate in art_illumina
-            del_len = i + 1;
-            for(int j=i; j>=0;){
-                int pos = (int)floor_nonneg((read_len - 1) * rng.prob());
-                if(pos == 0) continue;
-                if(!rd.has(pos)){ rd.set(pos, '-'); j--; }
-            }
-            break;
+    // art_illumina stops before any draw while del_len == ins_len, so only
+    // after an insertion; no draw for the i with
+    // (read_len - del_len - ins_len) < (i + 1)
+    if(ins_len == 0) return 0;
+    int freepos = -1;
+    for(int top=read_len - ins_len;;){
+        int k = scan_rates(rt.delR, top, rng);
+        if(k < 0) break;
+        if(freepos < 0){
+            freepos = 0;
+            for(int c=1; c<=read_len-2; c++) if(!rd.has(c)) freepos++;
         }
+        // would never terminate in art_illumina (the draw is used up and the
+        // next smaller number tried)
+        if(k + 1 > freepos){ top = k; continue; }
+        del_len = k + 1;
+        for(int j=k; j>=0;){
+            int pos = (int)floor_nonneg((read_len - 1) * rng.prob());
+            if(pos == 0) continue;
+            if(!rd.has(pos)){ rd.set(pos, '-'); j--; }
+        }
+        break;
     }
     return ins_len - del_len;
 }
@@ -909,13 +1088,23 @@ static double PROB_ERR[MAX_QUAL+1];
 // r_prob() < PROB_ERR[q]  <=>  r < ERR_THR[q]
 static int32_t ERR_THR[MAX_QUAL+1];
 
+// one draw per read position, in order
 static inline void draw_quals(Read& rd, const Profile& prof, int read_len, GlibcRand& rng){
-    for(int i=0; i<read_len; i++){
-        rd.q[i] = dist_lookup(prof.pos[i], rng.rand());
+    GlibcRand::Cursor c(rng);
+    const unsigned char* lut = prof.lut.data();
+    int* q = rd.q.data();
+    for(int i=0; i<read_len; i++, lut += LUT_NBUCKET){
+        int32_t r = c.rand();
+        unsigned char v = lut[(uint32_t)r >> LUT_SHIFT];
+        if(v == LUT_NONE){
+            const PosDist& d = prof.pos[i];
+            v = d.qual[dist_index(d, r)];
+        }
+        q[i] = v;
     }
 }
 
-static inline char rand_base(GlibcRand& rng){
+template <class Rng> static inline char rand_base(Rng& rng){
     switch((short)ceil_nonneg(rng.prob() * 4)){
     case 1: return 'A';
     case 2: return 'C';
@@ -925,17 +1114,534 @@ static inline char rand_base(GlibcRand& rng){
     }
 }
 
+// One draw per base that is not an N (an N gets quality 1 and no draw), and
+// for an error further draws until the base changes; then the phred+33
+// quality string.
 static inline void add_errors(Read& rd, GlibcRand& rng){
-    string& s = rd.seq;
-    for(size_t i=0; i<s.size(); i++){
-        if(s[i] == 'N'){ rd.q[i] = 1; continue; }
-        if(rng.rand() < ERR_THR[rd.q[i]]){
+    GlibcRand::Cursor c(rng);
+    const size_t n = rd.seq.size();
+    char* s = &rd.seq[0];
+    int* q = rd.q.data();
+    char* qs = &rd.qual[0];
+    for(size_t i=0; i<n; i++){
+        if(s[i] == 'N'){ q[i] = 1; qs[i] = (char)(1 + 33); continue; }
+        if(c.rand() < ERR_THR[q[i]]){
             char achar = s[i];
-            while(s[i] == achar) achar = rand_base(rng);
+            while(s[i] == achar) achar = rand_base(c);
             s[i] = achar;
         }
+        qs[i] = (char)(q[i] + 33);
     }
-    for(size_t i=0; i<s.size(); i++) rd.qual[i] = (char)(rd.q[i] + 33);
+}
+
+static bool parse_int(const char* s, long& v){
+    char* e;
+    errno = 0;
+    v = strtol(s, &e, 10);
+    return e != s && *e == '\0' && errno == 0;
+}
+static bool parse_double(const char* s, double& v){
+    char* e;
+    errno = 0;
+    v = strtod(s, &e);
+    return e != s && *e == '\0' && errno == 0;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// The measured error model (--errmodel; built in for the systems measured
+// with seqProf).  Not art_illumina's: the qualities still come from the
+// profile, but which base a substitution gives, and how the error rate of a
+// quality is shared between the template bases, follow the substitutions
+// seqProf counted, and the indels are events of measured rates and lengths.
+// art_illumina's model (above) is left as it is for every other run.
+/////////////////////////////////////////////////////////////////////////////
+
+// one read's part of the model file, as read
+struct ErrModelRead {
+    bool any, has_length, has_bases, has_subst, has_ins, has_del;
+    uint64_t length;
+    uint64_t bases[4];                // reference bases compared: A C G T
+    uint64_t subst[4][4];             // [reference base][read base]
+    map<uint64_t,uint64_t> ins, del;  // events by length
+    ErrModelRead() : any(false), has_length(false), has_bases(false), has_subst(false),
+                     has_ins(false), has_del(false), length(0) {
+        memset(bases, 0, sizeof(bases));
+        memset(subst, 0, sizeof(subst));
+    }
+};
+struct ErrModel { ErrModelRead rd[2]; };
+
+static const char* const MODEL_BASES = "ACGT";
+
+static bool parse_u64(const string& s, uint64_t& v){
+    if(s.empty() || s.size() > 20) return false;
+    for(size_t i=0; i<s.size(); i++) if(s[i] < '0' || s[i] > '9') return false;
+    errno = 0;
+    char* e;
+    unsigned long long x = strtoull(s.c_str(), &e, 10);
+    if(errno != 0 || *e != '\0') return false;
+    v = (uint64_t)x;
+    return true;
+}
+
+// The model file (written by seqProf as [prefix]errmodel.txt): a first line
+// "#seqSim error model 1", then tab-separated lines in any order, '#'
+// comments and blank lines ignored:
+//   length <read> <L>
+//   bases  <read> <A> <C> <G> <T>
+//   subst  <read> <A>C> <A>G> <A>T> <C>A> <C>G> <C>T> <G>A> <G>C> <G>T> <T>A> <T>C> <T>G>
+//   ins    <read> [<length> <events>]...
+//   del    <read> [<length> <events>]...
+// <read> being R1 or R2.  Unknown keys are skipped (later versions may add
+// some); a malformed known line is an error.
+static void parse_errmodel(const string& text, const string& what, ErrModel& m){
+    size_t p = 0, n = text.size();
+    int linenum = 0;
+    bool first = true;
+    string line;
+    vector<string> f;
+    while(p < n){
+        size_t e = text.find('\n', p);
+        if(e == string::npos) e = n;
+        line.assign(text, p, e - p);
+        p = e + 1;
+        linenum++;
+        size_t z = line.find_last_not_of(" \t\r");
+        if(z == string::npos) continue;          // blank
+        line.resize(z + 1);
+        if(first){
+            first = false;
+            const string magic = "#seqSim error model ";
+            if(line.compare(0, magic.size(), magic) != 0)
+                fatal(what+" is not a seqSim error model (its first line is not \"#seqSim error model 1\")");
+            string ver = line.substr(magic.size());
+            long v;
+            if(!parse_int(ver.c_str(), v) || v != 1)
+                fatal(what+": version \""+ver+"\" of the error model format is not supported (this seqSim reads version 1)");
+            continue;
+        }
+        if(line[0] == '#') continue;
+        f.clear();
+        for(size_t a=0;;){
+            size_t t = line.find('\t', a);
+            f.push_back(line.substr(a, t == string::npos ? string::npos : t - a));
+            if(t == string::npos) break;
+            a = t + 1;
+        }
+        const string& key = f[0];
+        if(key != "length" && key != "bases" && key != "subst" && key != "ins" && key != "del") continue;
+        char ln[32];
+        snprintf(ln, sizeof(ln), "%d", linenum);
+        const string bad = what+", line "+ln+" (\""+line.substr(0, 60)+(line.size() > 60 ? "..." : "")+"\"): ";
+        int r = (f.size() < 2) ? -1 : (f[1] == "R1") ? 0 : (f[1] == "R2") ? 1 : -1;
+        if(r < 0) fatal(bad+"the second field must be the read, R1 or R2");
+        ErrModelRead& d = m.rd[r];
+        if(key == "length"){
+            if(d.has_length) fatal(bad+"a second length line for "+f[1]);
+            if(f.size() != 3 || !parse_u64(f[2], d.length) || d.length == 0)
+                fatal(bad+"expected \"length\", the read and a positive length");
+            d.has_length = true;
+        }else if(key == "bases"){
+            if(d.has_bases) fatal(bad+"a second bases line for "+f[1]);
+            if(f.size() != 6) fatal(bad+"expected \"bases\", the read and 4 counts (A C G T)");
+            for(int k=0; k<4; k++)
+                if(!parse_u64(f[2+k], d.bases[k])) fatal(bad+"the counts must be non-negative integers");
+            d.has_bases = true;
+        }else if(key == "subst"){
+            if(d.has_subst) fatal(bad+"a second subst line for "+f[1]);
+            if(f.size() != 14)
+                fatal(bad+"expected \"subst\", the read and 12 counts (A>C A>G A>T C>A C>G C>T G>A G>C G>T T>A T>C T>G)");
+            int k = 2;
+            for(int a=0; a<4; a++) for(int b=0; b<4; b++){
+                if(a == b) continue;
+                if(!parse_u64(f[k++], d.subst[a][b])) fatal(bad+"the counts must be non-negative integers");
+            }
+            d.has_subst = true;
+        }else{
+            const bool ins = (key == "ins");
+            bool& has = ins ? d.has_ins : d.has_del;
+            map<uint64_t,uint64_t>& h = ins ? d.ins : d.del;
+            if(has) fatal(bad+"a second "+key+" line for "+f[1]);
+            if(f.size() % 2 != 0)
+                fatal(bad+"expected \""+key+"\", the read, then pairs of an indel length and its number of events");
+            for(size_t k=2; k<f.size(); k+=2){
+                uint64_t len, ev;
+                if(!parse_u64(f[k], len) || !parse_u64(f[k+1], ev) || len == 0)
+                    fatal(bad+"the lengths must be positive integers, the numbers of events non-negative integers");
+                if(len > 1000000) fatal(bad+"an indel length above 1000000");
+                if(h.count(len)) fatal(bad+"the length "+f[k]+" is given twice");
+                h[len] = ev;
+            }
+            has = true;
+        }
+        d.any = true;
+    }
+    if(first) fatal(what+" is empty");
+}
+
+// the lines a read needs
+static void check_errmodel_read(const ErrModel& m, int r, const string& what){
+    const ErrModelRead& d = m.rd[r];
+    const string rn = r ? "R2" : "R1";
+    if(!d.any) fatal(what+" has no "+rn+" lines"+(r ? ", which paired-end reads (-p) need" : ""));
+    if(!d.has_bases) fatal(what+" has no bases line for "+rn);
+    if(!d.has_subst) fatal(what+" has no subst line for "+rn);
+    if(d.bases[0] + d.bases[1] + d.bases[2] + d.bases[3] == 0) fatal(what+": no bases were compared for "+rn);
+}
+
+// u = r / 2^31 is uniform on [0,1), and u < c  <=>  r <= cdf_lim(c)
+static int32_t cdf_lim(double c){
+    if(!(c > 0)) return -1;
+    if(c >= 1) return ART_RAND_MAX;
+    double t = ceil(c * 2147483648.0) - 1;
+    if(t > (double)ART_RAND_MAX) t = (double)ART_RAND_MAX;
+    return (int32_t)t;
+}
+
+// The inverse CDF of the weights w: a draw r picks the first k with
+// r <= lim[k].  The last k of non-zero weight, and any after it, take every
+// r left, so that rounding never picks a weight of 0.
+static void inverse_cdf(const vector<double>& w, vector<int32_t>& lim){
+    double tot = 0;
+    int last = -1;
+    for(size_t k=0; k<w.size(); k++){ tot += w[k]; if(w[k] > 0) last = (int)k; }
+    lim.assign(w.size(), ART_RAND_MAX);
+    double c = 0;
+    for(int k=0; k<last; k++){ c += w[k]; lim[k] = cdf_lim(c / tot); }
+}
+
+static inline size_t pick_lim(const vector<int32_t>& lim, int32_t r){
+    return (size_t)(lower_bound(lim.begin(), lim.end(), r) - lim.begin());
+}
+
+// The number of events in a read, Binomial(n, rate) cut at cap (-k, when
+// >= 0), as the thresholds of its inverse CDF.  A table of one entry means
+// none, and costs no draw.
+static void count_table(int n, double rate, int cap, vector<int32_t>& lim){
+    lim.clear();
+    int kmax = n;
+    if(cap >= 0 && cap < kmax) kmax = cap;
+    if(!(rate > 0) || kmax <= 0){ lim.push_back(ART_RAND_MAX); return; }
+    if(rate >= 1){ lim.assign(kmax + 1, -1); lim[kmax] = ART_RAND_MAX; return; }
+    const double lgn = lgamma(n + 1.0), lp = log(rate), lq = log1p(-rate);
+    double c = 0;
+    for(int k=0; k<=kmax; k++){
+        c += exp(lgn - lgamma(k + 1.0) - lgamma(n - k + 1.0) + k*lp + (n - k)*lq);
+        if(k == kmax || c >= 1 - 1e-12){ lim.push_back(ART_RAND_MAX); break; }
+        lim.push_back(cdf_lim(c));
+    }
+}
+
+// The tables a read of the model path is drawn from.
+struct ModelTables {
+    // template base A, C, G, T, or another letter (as -amp may give): a base
+    // of quality q is wrong when the draw r <= errlim[base][q]
+    int32_t errlim[5][MAX_QUAL+1];
+    // and is then subbase[base][k], k = #{sublim[base][x] < r} for a second
+    // draw r
+    int32_t sublim[5][3];
+    char subbase[5][4];
+    vector<int32_t> nins, ndel;           // events per read
+    vector<int32_t> insl_lim, dell_lim;   // their lengths
+    vector<int> insl, dell;
+    double f[4];                          // per-base factor on 10^(-q/10)
+    double ins_rate, del_rate, ins_mean, del_mean;
+    bool subst_counted;
+};
+
+static void length_table(const map<uint64_t,uint64_t>& h, vector<int32_t>& lim, vector<int>& len, double& mean){
+    vector<double> w;
+    len.clear();
+    double ev = 0, b = 0;
+    for(map<uint64_t,uint64_t>::const_iterator it=h.begin(); it!=h.end(); ++it){
+        if(it->second == 0) continue;
+        len.push_back((int)it->first);
+        w.push_back((double)it->second);
+        ev += (double)it->second;
+        b += (double)it->second * (double)it->first;
+    }
+    if(len.empty()){
+        // no event of this kind was counted: a rate given with -ir/-dr
+        // makes 1bp events
+        len.push_back(1);
+        w.push_back(1);
+        ev = b = 1;
+    }
+    inverse_cdf(w, lim);
+    mean = b / ev;
+}
+
+static void build_model_tables(const ErrModelRead& d, double ins_rate, double del_rate, int read_len, int cap, ModelTables& t){
+    double sumb = 0, sums = 0, rate[4];
+    for(int a=0; a<4; a++){
+        double s = 0;
+        for(int b=0; b<4; b++) if(a != b) s += (double)d.subst[a][b];
+        rate[a] = d.bases[a] ? s / (double)d.bases[a] : 0;
+        sumb += (double)d.bases[a];
+        sums += s;
+    }
+    // f_a = rate_a / mean: the composition-weighted mean of f is 1, so on
+    // the measured composition a quality keeps its meaning on average
+    const double mean = (sumb > 0) ? sums / sumb : 0;
+    t.subst_counted = (sums > 0);
+    for(int a=0; a<4; a++) t.f[a] = (d.bases[a] == 0 || mean == 0) ? 1.0 : rate[a] / mean;
+    for(int a=0; a<5; a++){
+        const double fa = (a < 4) ? t.f[a] : 1.0;
+        for(int q=0; q<=MAX_QUAL; q++){
+            const double p = fa * PROB_ERR[q];
+            t.errlim[a][q] = (p >= 1) ? ART_RAND_MAX : last_true([p](int32_t r){ return r2prob(r) < p; });
+        }
+    }
+    vector<double> w;
+    vector<int32_t> lim;
+    for(int a=0; a<4; a++){
+        w.clear();
+        int k = 0;
+        double tot = 0;
+        for(int b=0; b<4; b++){
+            if(a == b) continue;
+            w.push_back((double)d.subst[a][b]);
+            tot += (double)d.subst[a][b];
+            t.subbase[a][k++] = MODEL_BASES[b];
+        }
+        t.subbase[a][3] = t.subbase[a][2];
+        if(tot == 0) w.assign(3, 1.0);   // nothing counted: uniform
+        inverse_cdf(w, lim);
+        for(int x=0; x<3; x++) t.sublim[a][x] = lim[x];
+    }
+    // another letter: any of A, C, G, T
+    w.assign(4, 1.0);
+    inverse_cdf(w, lim);
+    for(int x=0; x<3; x++) t.sublim[4][x] = lim[x];
+    for(int b=0; b<4; b++) t.subbase[4][b] = MODEL_BASES[b];
+
+    // a deletion sits before a read position 1 and up: a read of one base
+    // has no room for any (the summary then says so)
+    if(read_len < 2) del_rate = 0;
+    t.ins_rate = ins_rate;
+    t.del_rate = del_rate;
+    count_table(read_len, ins_rate, cap, t.nins);
+    count_table(read_len, del_rate, cap, t.ndel);
+    length_table(d.ins, t.insl_lim, t.insl, t.ins_mean);
+    length_table(d.del, t.dell_lim, t.dell, t.del_mean);
+}
+
+// the measured event rate per base
+static double model_event_rate(const ErrModelRead& d, bool ins){
+    const map<uint64_t,uint64_t>& h = ins ? d.ins : d.del;
+    double ev = 0;
+    for(map<uint64_t,uint64_t>::const_iterator it=h.begin(); it!=h.end(); ++it) ev += (double)it->second;
+    double b = (double)d.bases[0] + (double)d.bases[1] + (double)d.bases[2] + (double)d.bases[3];
+    double r = (b > 0) ? ev / b : 0;
+    return r > 1 ? 1 : r;
+}
+
+// A, C, G, T -> 0..3, N -> 5, anything else -> 4
+struct ModelBaseIndex {
+    unsigned char t[256];
+    ModelBaseIndex(){
+        memset(t, 4, sizeof(t));
+        t[(int)'A'] = 0; t[(int)'C'] = 1; t[(int)'G'] = 2; t[(int)'T'] = 3; t[(int)'N'] = 5;
+    }
+};
+static const ModelBaseIndex MBI;
+
+// Where a read of the model path takes its template bases from, in read
+// orientation: first the amplicon, as the art path does (forward for the
+// first read, reverse complement for the second), for its `own` bases.  Past
+// these, as a deletion may need, what the molecule holds there: without -amp
+// the rest of the fragment, then the adapter; after that (and with -amp,
+// after the amplicon) random bases, as adptSim pads.  So the template never
+// runs out, and no indel has to be drawn again.
+struct ModelTemplate {
+    const string* amp;
+    bool rev;
+    int own;
+    const string* frag;      // without -amp: the (upper-cased) fragment
+    const string* adapter;   // and the adapter read after it
+};
+
+static SEQSIM_NOINLINE char model_template_tail(const ModelTemplate& t, int j, GlibcRand::Cursor& c){
+    if(t.frag != NULL){
+        const int n = (int)t.frag->size();
+        if(j < n) return t.rev ? BT.rev[(unsigned char)(*t.frag)[n-1-j]] : BT.fwd[(unsigned char)(*t.frag)[j]];
+        if(j - n < (int)t.adapter->size()) return BT.fwd[(unsigned char)(*t.adapter)[j-n]];
+    }
+    return MODEL_BASES[(uint32_t)c.rand() >> 29];
+}
+
+static inline char model_template_base(const ModelTemplate& t, int j, GlibcRand::Cursor& c){
+    if(j < t.own){
+        const int L = (int)t.amp->size();
+        const unsigned char* a = (const unsigned char*)t.amp->data();
+        return t.rev ? BT.rev[a[L-1-j]] : BT.fwd[a[j]];
+    }
+    return model_template_tail(t, j, c);
+}
+
+// uniform on [0, n)
+static inline int draw_below(int n, GlibcRand::Cursor& c){
+    return (int)(((uint64_t)(uint32_t)c.rand() * (uint64_t)n) >> 31);
+}
+static inline int draw_count(const vector<int32_t>& lim, GlibcRand::Cursor& c){
+    if(lim.size() == 1) return 0;
+    return (int)pick_lim(lim, c.rand());
+}
+static inline int draw_length(const vector<int32_t>& lim, const vector<int>& len, GlibcRand::Cursor& c){
+    if(len.size() == 1) return len[0];
+    return len[pick_lim(lim, c.rand())];
+}
+
+static const int MODEL_MAX_TRIES = 100;
+
+static inline bool model_overlaps(const vector<ModelEvent>& ev, int lo, int hi){
+    for(size_t i=0; i<ev.size(); i++) if(lo <= ev[i].hi && ev[i].lo <= hi) return true;
+    return false;
+}
+
+// The indels of one read: the numbers of insertion and of deletion events,
+// then for each insertion its length and its first read position (uniform on
+// [0, read_len-1]; cut at the read end), then for each deletion its length
+// and the read position it comes before (uniform on [1, read_len-1]).  An
+// event may not overlap or touch an earlier one: its position is drawn again,
+// up to MODEL_MAX_TRIES times, then the event is given up.  Returns the
+// number given up.
+static int draw_indels_model(Read& rd, const ModelTables& m, int read_len, GlibcRand& rng){
+    GlibcRand::Cursor c(rng);
+    rd.ev.clear();
+    const int nins = draw_count(m.nins, c);
+    const int ndel = (read_len >= 2) ? draw_count(m.ndel, c) : 0;
+    int lost = 0;
+    for(int k=0; k<nins; k++){
+        const int len = draw_length(m.insl_lim, m.insl, c);
+        int tries = 0;
+        for(; tries<MODEL_MAX_TRIES; tries++){
+            const int s = draw_below(read_len, c);
+            const int l = min(len, read_len - s);
+            ModelEvent e = { s, l, 2*s, 2*(s + l), true };
+            if(!model_overlaps(rd.ev, e.lo, e.hi)){ rd.ev.push_back(e); break; }
+        }
+        if(tries == MODEL_MAX_TRIES) lost++;
+    }
+    for(int k=0; k<ndel; k++){
+        const int len = draw_length(m.dell_lim, m.dell, c);
+        int tries = 0;
+        for(; tries<MODEL_MAX_TRIES; tries++){
+            const int p = 1 + draw_below(read_len - 1, c);
+            ModelEvent e = { p, len, 2*p, 2*p, false };
+            if(!model_overlaps(rd.ev, e.lo, e.hi)){ rd.ev.push_back(e); break; }
+        }
+        if(tries == MODEL_MAX_TRIES) lost++;
+    }
+    // by position (a handful at most)
+    for(size_t i=1; i<rd.ev.size(); i++){
+        ModelEvent e = rd.ev[i];
+        size_t j = i;
+        for(; j>0 && rd.ev[j-1].pos > e.pos; j--) rd.ev[j] = rd.ev[j-1];
+        rd.ev[j] = e;
+    }
+    return lost;
+}
+
+// The read's bases: read positions 0..read_len-1 in turn, each the next
+// template base, except that an insertion puts random bases (one draw each)
+// in the read instead and a deletion skips template bases.
+static void build_read_model(Read& rd, const ModelTemplate& t, int read_len, GlibcRand& rng){
+    string& out = rd.seq;
+    out.resize(read_len);
+    char* o = &out[0];
+    if(rd.ev.empty() && t.own >= read_len){
+        const int L = (int)t.amp->size();
+        const unsigned char* a = (const unsigned char*)t.amp->data();
+        if(!t.rev) for(int i=0; i<read_len; i++) o[i] = BT.fwd[a[i]];
+        else       for(int i=0; i<read_len; i++) o[i] = BT.rev[a[L-1-i]];
+        return;
+    }
+    GlibcRand::Cursor c(rng);
+    size_t e = 0;
+    for(int i=0, j=0; i<read_len;){
+        if(e < rd.ev.size() && rd.ev[e].pos == i){
+            const ModelEvent& v = rd.ev[e++];
+            if(v.ins){
+                for(int k=0; k<v.len && i<read_len; k++) o[i++] = MODEL_BASES[(uint32_t)c.rand() >> 29];
+            }else{
+                j += v.len;
+            }
+            continue;
+        }
+        o[i++] = model_template_base(t, j++, c);
+    }
+}
+
+// One draw per base that is not an N (an N gets quality 1 and no draw), and
+// for an error one more for the base it becomes; then the phred+33 qualities.
+static inline void add_errors_model(Read& rd, const ModelTables& m, GlibcRand& rng){
+    GlibcRand::Cursor c(rng);
+    const size_t n = rd.seq.size();
+    char* s = &rd.seq[0];
+    int* q = rd.q.data();
+    char* qs = &rd.qual[0];
+    for(size_t i=0; i<n; i++){
+        const unsigned a = MBI.t[(unsigned char)s[i]];
+        if(a == 5){ q[i] = 1; qs[i] = (char)(1 + 33); continue; }
+        if(c.rand() <= m.errlim[a][q[i]]){
+            const int32_t r = c.rand();
+            const int32_t* L = m.sublim[a];
+            s[i] = m.subbase[a][(r > L[0]) + (r > L[1]) + (r > L[2])];
+        }
+        qs[i] = (char)(q[i] + 33);
+    }
+}
+
+// "insertions 3.1e-06/base, mean 2.01 bp; deletions ..." for the summary
+static string model_indel_text(const ModelTables& m, bool insGiven, bool delGiven, const char* iopt, const char* dopt){
+    string out;
+    for(int k=0; k<2; k++){
+        const bool ins = (k == 0);
+        const double rate = ins ? m.ins_rate : m.del_rate;
+        const double mean = ins ? m.ins_mean : m.del_mean;
+        const bool given = ins ? insGiven : delGiven;
+        char t[160];
+        if(k) out += "; ";
+        if(!(rate > 0)) snprintf(t, sizeof(t), "no %s", ins ? "insertions" : "deletions");
+        else snprintf(t, sizeof(t), "%s %.2g/base%s%s, mean %.2f bp", ins ? "insertions" : "deletions", rate,
+                      given ? " " : "", given ? (ins ? iopt : dopt) : "", mean);
+        out += t;
+    }
+    return out;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// FASTQ records
+/////////////////////////////////////////////////////////////////////////////
+
+// v > 0 in decimal, as printf("%ld") writes it; returns the length
+static inline size_t format_count(long v, char* out){
+    char tmp[24];
+    size_t k = 0;
+    unsigned long u = (unsigned long)v;
+    do{ tmp[k++] = (char)('0' + u % 10); u /= 10; }while(u);
+    for(size_t i=0; i<k; i++) out[i] = tmp[k-1-i];
+    return k;
+}
+
+// "@<id>-<tag><num><mate>" (mate "/1\n", "/2\n" or "\n"), then the bases,
+// "+" and the qualities, written straight into the output buffer
+static inline void put_record(OutSink& sink, const string& id, const string& tag,
+                              const char* num, size_t nl, const char* mate, size_t ml, const Read& rd){
+    const size_t ns = rd.seq.size(), nq = rd.qual.size();
+    char* p = sink.room(1 + id.size() + 1 + tag.size() + nl + ml + ns + 3 + nq + 1);
+    *p++ = '@';
+    memcpy(p, id.data(), id.size());     p += id.size();
+    *p++ = '-';
+    memcpy(p, tag.data(), tag.size());   p += tag.size();
+    memcpy(p, num, nl);                  p += nl;
+    memcpy(p, mate, ml);                 p += ml;
+    memcpy(p, rd.seq.data(), ns);        p += ns;
+    *p++ = '\n'; *p++ = '+'; *p++ = '\n';
+    memcpy(p, rd.qual.data(), nq);       p += nq;
+    *p++ = '\n';
+    sink.commit(p);
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -955,22 +1661,64 @@ struct StrictComplement {
 };
 static const StrictComplement SC;
 
-static void revcomp_strict(const string& in, string& out){
-    const size_t n = in.size();
-    out.resize(n);
+static void invalid_base(const string& in){
     const unsigned char* s = (const unsigned char*)in.data();
-    char* o = n ? &out[0] : NULL;
-    char bad = 0;
-    for(size_t i=0; i<n; i++){
-        char c = SC.t[s[i]];
-        o[n-1-i] = c;
-        if(c == 0) bad = 1;
-    }
-    if(bad){
-        for(size_t i=0; i<n; i++)
-            if(SC.t[s[i]] == 0) fatal(string("invalid base '")+(char)s[i]+"' (adptSim accepts A, C, G, T and N only)");
-    }
+    for(size_t i=0; i<in.size(); i++)
+        if(SC.t[s[i]] == 0) fatal(string("invalid base '")+(char)s[i]+"' (adptSim accepts A, C, G, T and N only)");
 }
+
+// out += the reverse complement of in; an invalid base is an error
+static void revcomp_strict_append(const string& in, string& out){
+    const size_t n = in.size();
+    const size_t o0 = out.size();
+    out.resize(o0 + n);
+    const unsigned char* s = (const unsigned char*)in.data();
+    char* o = &out[0] + o0;
+    unsigned char bad = 0;
+    for(size_t i=0; i<n; i++){
+        char c = SC.t[s[n-1-i]];
+        o[i] = c;
+        bad |= (c == 0);
+    }
+    if(bad) invalid_base(in);
+}
+
+// Upper-case a fragment (a-z only) and check that every base is one that
+// revcomp_strict() takes, with its error for the first one that is not.
+struct UpcaseTable {
+    unsigned char up[256];
+    unsigned char ok[256];
+    UpcaseTable(){
+        for(int i=0; i<256; i++){
+            up[i] = (unsigned char)((i >= 'a' && i <= 'z') ? i - 'a' + 'A' : i);
+        }
+        for(int i=0; i<256; i++) ok[i] = (SC.t[up[i]] != 0);
+    }
+};
+static const UpcaseTable UT;
+
+static void upcase_check(string& seq){
+    const size_t n = seq.size();
+    if(n == 0) return;
+    unsigned char* s = (unsigned char*)&seq[0];
+    unsigned char good = 1;
+    for(size_t i=0; i<n; i++){
+        unsigned char c = s[i];
+        good &= UT.ok[c];
+        s[i] = UT.up[c];
+    }
+    if(!good) invalid_base(seq);
+}
+
+// the white space of isspace() in the C locale, which ends the read name
+struct WhiteSpace {
+    unsigned char t[256];
+    WhiteSpace(){
+        memset(t, 0, sizeof(t));
+        t[(int)' '] = t[(int)'\t'] = t[(int)'\n'] = t[(int)'\v'] = t[(int)'\f'] = t[(int)'\r'] = 1;
+    }
+};
+static const WhiteSpace WS;
 
 /////////////////////////////////////////////////////////////////////////////
 
@@ -1007,8 +1755,18 @@ static void usage(ostream& os){
 "                         HSXt HiSeqX TruSeq (150bp)             MinS MiniSeq TruSeq (50bp, single-end)\n"
 "                         MSv1 MiSeq v1 (250bp)                  MSv3 MiSeq v3 (250bp)\n"
 "                         NS50 NextSeq500 v2 (75bp)\n"
+"                       Measured on Genome in a Bottle HG002 with seqProf (not from ART),\n"
+"                       each with its measured error model (see --errmodel):\n"
+"                         NOV6 NovaSeq 6000 (151bp)              NOVX NovaSeq X (150bp)\n"
+"                         AVTI Element AVITI (150bp)             BGI5 BGISEQ-500 (100bp)\n"
+"                         G400 DNBSEQ-G400 (150bp)\n"
 "    -1 [file]          First-read quality profile, in ART's format (overrides -ss)\n"
 "    -2 [file]          Second-read quality profile (required with -1 and -p)\n"
+"    --errmodel [file]  Use the measured error model in [file] ([prefix]errmodel.txt\n"
+"                       of seqProf; plain or gzipped; R2 lines needed with -p).\n"
+"                       The -ss systems measured with seqProf have one built in.\n"
+"    --art-errors       Use art_illumina's error model even where a measured one\n"
+"                       is built in or given: the same reads as earlier versions\n"
 "    -qs [n]            Shift every first-read quality score by n (art_illumina -qs)\n"
 "    -qs2 [n]           Shift every second-read quality score by n (art_illumina -qs2)\n"
 "    -qL [n] / -qU [n]  Minimum / maximum quality score (default: 0 / 93)\n"
@@ -1016,10 +1774,34 @@ static void usage(ostream& os){
 "    -dr [rate]         First-read deletion rate   (default: 0.00011)\n"
 "    -ir2 [rate]        Second-read insertion rate (default: 0.00015)\n"
 "    -dr2 [rate]        Second-read deletion rate  (default: 0.00023)\n"
+"                       These four defaults are art_illumina's, per base.  With an error\n"
+"                       model the defaults are its measured event rates, and a rate given\n"
+"                       is a rate of events per base.  With -ss NOV6, NOVX, AVTI, BGI5 or\n"
+"                       G400 and --art-errors the defaults are the measured rates of\n"
+"                       inserted and deleted bases of that system (NOV6: 6.25e-6 7.88e-6\n"
+"                       8.04e-6 9.87e-6; NOVX: 8.16e-6 8.82e-6 9.25e-6 1.03e-5; AVTI: 2.39e-6\n"
+"                       2.02e-6 2.31e-6 1.77e-6; BGI5: 6.37e-6 3.71e-6 4.32e-6 4.76e-6; G400:\n"
+"                       1.73e-5 2.61e-5 2.48e-5 3.3e-5, in the order -ir -dr -ir2 -dr2)\n"
 "    --noindel          No insertions or deletions (same as -ir 0 -dr 0 -ir2 0 -dr2 0)\n"
-"    -k [n]             Maximum number of insertions, and of deletions, per read\n"
+"    -k [n]             Maximum number of insertions, and of deletions, per read (with an\n"
+"                       error model: of insertion events, and of deletion events)\n"
 "    -nf [n]            Drop reads whose template has >= n Ns, 0 to keep them (default: 1)\n"
 "    -d [tag]           Tag put in front of the read number in the read names\n"
+"\n"
+"  Error models:\n"
+"    art_illumina's (every ART system, and -1/-2 without --errmodel): a base of\n"
+"    quality Q is wrong with probability 10^(-Q/10) and becomes any of the three\n"
+"    other bases alike; an indel is 1bp, at the per-base rates -ir/-dr/-ir2/-dr2.\n"
+"    The measured model (--errmodel, or NOV6/NOVX/AVTI/BGI5/G400): a base of\n"
+"    quality Q with template base a is wrong with probability f_a*10^(-Q/10),\n"
+"    f_a being a's measured error rate over the mean one (so Q keeps its meaning\n"
+"    over the measured base composition), and becomes b in the measured\n"
+"    proportions of a>b; insertion and deletion events come at the measured\n"
+"    rates per base, with the measured length distributions, and -ir/-dr/-ir2/\n"
+"    -dr2 set event rates instead (lengths still from the model), -k caps the\n"
+"    number of insertion and of deletion events per read.  A read with deletions\n"
+"    reads on past its template into the rest of the fragment and the adapter\n"
+"    (with -amp: past the amplicon), then into random bases.\n"
 "\n"
 "  Output:\n"
 "    -o [prefix]        Write [prefix].fq (single-end) or [prefix]1.fq and [prefix]2.fq\n"
@@ -1042,12 +1824,16 @@ static void usage(ostream& os){
 "                       adptSim --seed [int] (default: derived from --seed)\n"
 "\n"
 "  Other:\n"
-"    --profiles         List the built-in quality profiles\n"
-"    --dumpprofile [name]  Print an embedded profile (as named by --profiles)\n"
+"    --profiles         List the built-in quality profiles (system, name, length,\n"
+"                       first read, second read, error model)\n"
+"    --dumpprofile [name]  Print an embedded profile or error model (as named by\n"
+"                       --profiles)\n"
 "    -h, --help         This message\n"
 "\n"
 "  Given the same amplicons and the same seed, seqSim writes the same reads as\n"
-"  the art_illumina built by gargammel (art_illumina -amp -na -c [n] -rs [seed]);\n"
+"  the art_illumina built by gargammel (art_illumina -amp -na -c [n] -rs [seed])\n"
+"  whenever it uses art_illumina's error model (--art-errors for NOV6, NOVX,\n"
+"  AVTI, BGI5 and G400, which art_illumina gets as -1/-2 files and rates);\n"
 "  without -amp it also does what adptSim does, and with --adptseed set to the\n"
 "  seed given to adptSim the reads are those of adptSim followed by art_illumina.\n"
 "\n"
@@ -1058,19 +1844,6 @@ static void usage(ostream& os){
 "    Huang W, Li L, Myers JR, Marth GT. \"ART: a next-generation sequencing read\n"
 "    simulator.\" Bioinformatics 28.4 (2012): 593-594.\n"
 "\n";
-}
-
-static bool parse_int(const char* s, long& v){
-    char* e;
-    errno = 0;
-    v = strtol(s, &e, 10);
-    return e != s && *e == '\0' && errno == 0;
-}
-static bool parse_double(const char* s, double& v){
-    char* e;
-    errno = 0;
-    v = strtod(s, &e);
-    return e != s && *e == '\0' && errno == 0;
 }
 
 static int seqsim_main(int argc, char* argv[]){
@@ -1086,8 +1859,11 @@ static int seqsim_main(int argc, char* argv[]){
     int qs = 0, qs2 = 0;
     int minq = 0, maxq = MAX_QUAL;
     double insRate = 0.00009, delRate = 0.00011, insRate2 = 0.00015, delRate2 = 0.00023;
+    bool insGiven = false, delGiven = false, insGiven2 = false, delGiven2 = false;
     bool noindel = false;
     int maxNumIndel = -1;
+    string errmodelFile = "";
+    bool artErrors = false;
     int max_num_n = 1;
     string idtag = "";
     string outprefix = "", fq1 = "", fq2 = "";
@@ -1109,8 +1885,8 @@ static int seqsim_main(int argc, char* argv[]){
         if(a == "-h" || a == "--help" || a == "-help"){ usage(cout); return 0; }
         else if(a == "--profiles"){
             for(int k=0; k<NBUILTINS; k++){
-                printf("%s\t%s\t%d\t%s\t%s\n", BUILTINS[k].sys, BUILTINS[k].longname, BUILTINS[k].len,
-                       BUILTINS[k].r1, BUILTINS[k].r2 ? BUILTINS[k].r2 : "-");
+                printf("%s\t%s\t%d\t%s\t%s\t%s\n", BUILTINS[k].sys, BUILTINS[k].longname, BUILTINS[k].len,
+                       BUILTINS[k].r1, BUILTINS[k].r2 ? BUILTINS[k].r2 : "-", BUILTINS[k].model ? BUILTINS[k].model : "-");
             }
             return 0;
         }
@@ -1124,14 +1900,16 @@ static int seqsim_main(int argc, char* argv[]){
         else if(a == "-ss" || a == "--seqSys"){ NEXTARG(); seqsys = argv[i]; }
         else if(a == "-1" || a == "--qprof1"){ NEXTARG(); qprof1 = argv[i]; }
         else if(a == "-2" || a == "--qprof2"){ NEXTARG(); qprof2 = argv[i]; }
+        else if(a == "--errmodel"){ NEXTARG(); errmodelFile = argv[i]; }
+        else if(a == "--art-errors"){ artErrors = true; }
         else if(a == "-qs" || a == "--qShift"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal("-qs needs an integer"); qs = (int)lv; }
         else if(a == "-qs2" || a == "--qShift2"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal("-qs2 needs an integer"); qs2 = (int)lv; }
         else if(a == "-qL" || a == "--minQ"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv < 0 || lv > MAX_QUAL) fatal("-qL must be in [0,93]"); minq = (int)lv; }
         else if(a == "-qU" || a == "--maxQ"){ NEXTARG(); if(!parse_int(argv[i], lv) || lv <= 0 || lv > MAX_QUAL) fatal("-qU must be in [1,93]"); maxq = (int)lv; }
-        else if(a == "-ir" || a == "--insRate"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-ir needs a rate in [0,1]"); insRate = dv; }
-        else if(a == "-dr" || a == "--delRate"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-dr needs a rate in [0,1]"); delRate = dv; }
-        else if(a == "-ir2" || a == "--insRate2"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-ir2 needs a rate in [0,1]"); insRate2 = dv; }
-        else if(a == "-dr2" || a == "--delRate2"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-dr2 needs a rate in [0,1]"); delRate2 = dv; }
+        else if(a == "-ir" || a == "--insRate"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-ir needs a rate in [0,1]"); insRate = dv; insGiven = true; }
+        else if(a == "-dr" || a == "--delRate"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-dr needs a rate in [0,1]"); delRate = dv; delGiven = true; }
+        else if(a == "-ir2" || a == "--insRate2"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-ir2 needs a rate in [0,1]"); insRate2 = dv; insGiven2 = true; }
+        else if(a == "-dr2" || a == "--delRate2"){ NEXTARG(); if(!parse_double(argv[i], dv) || dv < 0 || dv > 1) fatal("-dr2 needs a rate in [0,1]"); delRate2 = dv; delGiven2 = true; }
         else if(a == "--noindel"){ noindel = true; }
         else if(a == "-k" || a == "--maxIndel"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal("-k needs an integer"); maxNumIndel = (int)lv; }
         else if(a == "-nf" || a == "--maskN"){ NEXTARG(); if(!parse_int(argv[i], lv)) fatal("-nf needs an integer"); max_num_n = (int)lv; }
@@ -1182,6 +1960,12 @@ static int seqsim_main(int argc, char* argv[]){
 
     // ---- profiles ----
     Profile prof1, prof2;
+    bool sysIndels = false;   // the indel rates of a seqProf-profiled system are in use
+    const BuiltIn* builtin = NULL;
+    if(artErrors && !errmodelFile.empty()){
+        cerr << "seqSim: warning: --errmodel is ignored with --art-errors" << endl;
+        errmodelFile = "";
+    }
     if(!qprof1.empty()){
         if(!seqsys.empty()) cerr << "seqSim: warning: -ss is ignored as a custom quality profile was given" << endl;
         if(paired && qprof2.empty()) fatal("please provide the second-read quality profile with -2");
@@ -1195,6 +1979,19 @@ static int seqsim_main(int argc, char* argv[]){
         if(!qprof2.empty()) fatal("please provide the first-read quality profile with -1");
         if(seqsys.empty()) seqsys = "HS25";
         const BuiltIn* b = pick_builtin(seqsys, read_len);
+        builtin = b;
+        // The systems profiled by seqProf come with the indel rates measured in the
+        // same data; a rate given on the command line, or --noindel, wins.  These
+        // are for art_illumina's model: an error model has rates of its own.
+        const SystemIndels* si = system_indels(b->sys);
+        const bool withModel = !artErrors && (!errmodelFile.empty() || b->model != NULL);
+        if(si != NULL && !noindel && !withModel){
+            if(!insGiven)  insRate  = si->ir;
+            if(!delGiven)  delRate  = si->dr;
+            if(!insGiven2) insRate2 = si->ir2;
+            if(!delGiven2) delRate2 = si->dr2;
+            sysIndels = true;
+        }
         parse_profile(embedded_profile_text(b->r1), b->r1, prof1);
         prof1.desc = string(b->sys)+" ("+b->longname+") built-in profile "+b->r1;
         if(paired){
@@ -1223,6 +2020,38 @@ static int seqsim_main(int argc, char* argv[]){
     if(paired){
         shift_profile(prof2, qs2, minq, maxq, false);
         finalize_profile(prof2);
+    }
+
+    // ---- the measured error model ----
+    ErrModel em;
+    string emName;            // for the summary
+    bool useModel = false;
+    if(!errmodelFile.empty()){
+        const string what = "the error model "+errmodelFile;
+        parse_errmodel(read_whole_file(errmodelFile, "the error model"), what, em);
+        check_errmodel_read(em, 0, what);
+        if(paired) check_errmodel_read(em, 1, what);
+        emName = errmodelFile;
+        useModel = true;
+    }else if(!artErrors && builtin != NULL && builtin->model != NULL){
+        const string what = string("the built-in error model ")+builtin->model;
+        parse_errmodel(embedded_profile_text(builtin->model), what, em);
+        check_errmodel_read(em, 0, what);
+        if(paired) check_errmodel_read(em, 1, what);
+        emName = string("of ")+builtin->sys+" (built-in)";
+        useModel = true;
+    }
+    ModelTables mt1, mt2;
+    if(useModel){
+        // event rates per base: the model's, unless given (or --noindel)
+        const double i1 = noindel ? 0 : insGiven  ? insRate  : model_event_rate(em.rd[0], true);
+        const double d1 = noindel ? 0 : delGiven  ? delRate  : model_event_rate(em.rd[0], false);
+        build_model_tables(em.rd[0], i1, d1, read_len, maxNumIndel, mt1);
+        if(paired){
+            const double i2 = noindel ? 0 : insGiven2 ? insRate2 : model_event_rate(em.rd[1], true);
+            const double d2 = noindel ? 0 : delGiven2 ? delRate2 : model_event_rate(em.rd[1], false);
+            build_model_tables(em.rd[1], i2, d2, read_len, maxNumIndel, mt2);
+        }
     }
 
     // ---- indel tables ----
@@ -1261,44 +2090,60 @@ static int seqsim_main(int argc, char* argv[]){
 
     // ---- simulation ----
     FastaReader reader(input);
-    string header, seq, id, amp, seqf, seqr, tmp, rec;
+    string header, seq, id, amp, seqr;
     Read r1, r2;
     r1.init(read_len);
     r2.init(read_len);
     long long nrec = 0, nreads = 0, nmasked = 0, nshort = 0, nredraw = 0;
+    long long nlost = 0;      // model indels given up for want of room
     const string pad = "ACGT";
 
     while(reader.next(header, seq)){
         nrec++;
-        // the first word of the defline, at most 250 characters
-        size_t b = header.find_first_not_of(" \t\n\v\f\r");
-        if(b == string::npos) id.clear();
-        else {
-            size_t e = header.find_first_of(" \t\n\v\f\r", b);
-            id = header.substr(b, e == string::npos ? string::npos : e - b);
+        // the first word of the defline (up to the first of " \t\n\v\f\r"),
+        // at most 250 characters
+        {
+            const char* h = header.data();
+            const size_t hn = header.size();
+            size_t b = 0;
+            while(b < hn && WS.t[(unsigned char)h[b]]) b++;
+            size_t e = b;
+            while(e < hn && !WS.t[(unsigned char)h[e]]) e++;
+            id.assign(h + b, min(e - b, (size_t)250));
         }
-        if(id.size() > 250) id.resize(250);
 
         if(amplicon){
             amp.swap(seq);
         }else{
             // adptSim: adapter after each end, cut to the read length,
             // random bases if still too short
-            for(size_t k=0; k<seq.size(); k++) if(seq[k] >= 'a' && seq[k] <= 'z') seq[k] = (char)(seq[k] - 'a' + 'A');
-            revcomp_strict(seq, seqr);
-            seqf = seq;
-            if((int)seqf.size() < read_len){ seqf += adapterF; seqf.resize(min(seqf.size(), (size_t)read_len)); }
-            else seqf.resize(read_len);
-            while((int)seqf.size() < read_len) seqf.push_back(pad[padrng.rand() % 4]);
-            if((int)seqr.size() < read_len){ seqr += adapterR; seqr.resize(min(seqr.size(), (size_t)read_len)); }
-            else seqr.resize(read_len);
-            while((int)seqr.size() < read_len) seqr.push_back(pad[padrng.rand() % 4]);
+            const size_t n = seq.size();
+            const size_t rl = (size_t)read_len;
+            const size_t m = min(n, rl);
+            // upper-case the fragment and check it, as adptSim's
+            // reverseComplement() does on the whole fragment
+            upcase_check(seq);
+            // the forward read: the fragment, then adapterF, then padding
+            amp.assign(seq, 0, m);
+            if(n < rl) amp.append(adapterF, 0, rl - n);
+            while(amp.size() < rl) amp.push_back(pad[padrng.rand() % 4]);
             if(paired){
-                revcomp_strict(seqr, tmp);
-                amp.assign(seqf);
-                amp.append(tmp);
+                // the reverse read: the first read_len bases of the reverse
+                // complement, then adapterR, then padding; the amplicon
+                // ends with its reverse complement
+                seqr.resize(m);
+                {
+                    const unsigned char* sq = (const unsigned char*)seq.data();
+                    char* o = m ? &seqr[0] : NULL;
+                    for(size_t k=0; k<m; k++) o[k] = SC.t[sq[n-1-k]];
+                }
+                if(n < rl) seqr.append(adapterR, 0, rl - n);
+                while(seqr.size() < rl) seqr.push_back(pad[padrng.rand() % 4]);
+                revcomp_strict_append(seqr, amp);
             }else{
-                amp.swap(seqf);
+                // the reverse read is not used, but its padding is drawn
+                size_t have = (n < rl) ? min(n + adapterR.size(), rl) : rl;
+                for(size_t k=have; k<rl; k++) padrng.rand();
             }
         }
 
@@ -1325,7 +2170,36 @@ static int seqsim_main(int argc, char* argv[]){
             }
         }
 
-        if(paired){
+        if(useModel){
+            // the measured error model: its own draws, in the order indels,
+            // bases, qualities, errors (first read, then second read); a read
+            // dropped for Ns draws nothing
+            const ModelTemplate tp1 = { &amp, false, amplicon ? L : read_len, amplicon ? NULL : &seq, &adapterF };
+            const ModelTemplate tp2 = { &amp, true,  amplicon ? L : read_len, amplicon ? NULL : &seq, &adapterR };
+            for(long t=(paired ? 2*read_count : read_count); t>0; t-=(paired ? 2 : 1)){
+                if(mask1 || (paired && mask2)){ nmasked++; continue; }
+                nlost += draw_indels_model(r1, mt1, read_len, rng);
+                build_read_model(r1, tp1, read_len, rng);
+                if(paired){
+                    nlost += draw_indels_model(r2, mt2, read_len, rng);
+                    build_read_model(r2, tp2, read_len, rng);
+                }
+                draw_quals(r1, prof1, read_len, rng);
+                if(paired) draw_quals(r2, prof2, read_len, rng);
+                add_errors_model(r1, mt1, rng);
+                if(paired) add_errors_model(r2, mt2, rng);
+
+                char num[24];
+                size_t nl = format_count(t, num);
+                if(paired){
+                    put_record(sink1, id, idtag, num, nl, "/1\n", 3, r1);
+                    put_record(sink2, id, idtag, num, nl, "/2\n", 3, r2);
+                }else{
+                    put_record(sink1, id, idtag, num, nl, "\n", 1, r1);
+                }
+                nreads++;
+            }
+        }else if(paired){
             for(long t=2*read_count; t>0; t-=2){
                 // art::next_pair_ampread_indel_cmp()
                 int s1 = get_indel(r1, rates1, read_len, rng);
@@ -1357,16 +2231,10 @@ static int seqsim_main(int argc, char* argv[]){
                 add_errors(r1, rng);
                 add_errors(r2, rng);
 
-                char num[32];
-                int nl = snprintf(num, sizeof(num), "%ld", t);
-                rec.clear();
-                rec += '@'; rec += id; rec += '-'; rec += idtag; rec.append(num, nl); rec += "/1\n";
-                rec += r1.seq; rec += "\n+\n"; rec += r1.qual; rec += '\n';
-                sink1.write(rec.data(), rec.size());
-                rec.clear();
-                rec += '@'; rec += id; rec += '-'; rec += idtag; rec.append(num, nl); rec += "/2\n";
-                rec += r2.seq; rec += "\n+\n"; rec += r2.qual; rec += '\n';
-                sink2.write(rec.data(), rec.size());
+                char num[24];
+                size_t nl = format_count(t, num);
+                put_record(sink1, id, idtag, num, nl, "/1\n", 3, r1);
+                put_record(sink2, id, idtag, num, nl, "/2\n", 3, r2);
                 nreads++;
             }
         }else{
@@ -1386,12 +2254,9 @@ static int seqsim_main(int argc, char* argv[]){
                 draw_quals(r1, prof1, read_len, rng);
                 add_errors(r1, rng);
 
-                char num[32];
-                int nl = snprintf(num, sizeof(num), "%ld", t);
-                rec.clear();
-                rec += '@'; rec += id; rec += '-'; rec += idtag; rec.append(num, nl); rec += '\n';
-                rec += r1.seq; rec += "\n+\n"; rec += r1.qual; rec += '\n';
-                sink1.write(rec.data(), rec.size());
+                char num[24];
+                size_t nl = format_count(t, num);
+                put_record(sink1, id, idtag, num, nl, "\n", 1, r1);
                 nreads++;
             }
         }
@@ -1417,6 +2282,22 @@ static int seqsim_main(int argc, char* argv[]){
         cerr << "seqSim: seed " << seed;
         if(!amplicon) cerr << ", adapter padding seed " << adptSeed;
         cerr << endl;
+        if(sysIndels)
+            cerr << "seqSim: indel rates of " << seqsys << ": -ir " << insRate << " -dr " << delRate
+                 << " -ir2 " << insRate2 << " -dr2 " << delRate2 << endl;
+        if(useModel){
+            cerr << "seqSim: error model " << emName << ": "
+                 << (mt1.subst_counted ? "measured substitution types" : "no substitution counted, uniform substitution types")
+                 << "; " << model_indel_text(mt1, insGiven && !noindel, delGiven && !noindel, "(-ir)", "(-dr)");
+            if(paired)
+                cerr << " (first read) / "
+                     << (mt2.subst_counted ? "measured substitution types" : "no substitution counted, uniform substitution types")
+                     << "; " << model_indel_text(mt2, insGiven2 && !noindel, delGiven2 && !noindel, "(-ir2)", "(-dr2)")
+                     << " (second read)";
+            cerr << endl;
+            if(nlost)
+                cerr << "seqSim: " << nlost << " indel event(s) found no room in their read (overlapping others) and were left out" << endl;
+        }
         cerr << "seqSim: output " << out1;
         if(paired) cerr << " " << out2;
         cerr << endl;

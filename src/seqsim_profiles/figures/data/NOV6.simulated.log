@@ -1,0 +1,96 @@
+seqProf summary
+  input files:                 1
+  trusted regions:             75060 BED lines, 55905553 bp after merging and clipping to the contigs
+  records read:                3000002
+  reads passing the filters:   2724980
+  reads skipped:
+    supplementary alignment                         2
+    mapping quality below --mapq                    109439
+    no aligned base in a trusted region             165581
+  reads with hard clips (kept, clipped cycles not counted): 0
+  reads with soft clips: 0, soft-clipped bases (never counted as errors): 0
+  aligned bases in trusted regions:      395527648
+    at masked sites (likely variants):   706 (61 of 55826673 covered trusted sites masked)
+
+R1: 1362585 reads passed the filters, 1 distinct length(s)
+  profile length: 151 (most common); reads used: 1362585; dropped: 0 shorter, 0 longer
+  profile written to validate/NOV6/profR1.txt
+  mean quality: 34.49
+  trusted bases compared: 197786869, N calls: 0
+  substitution rate: 0.00344 (the qualities predict 0.00344)
+  by type (per reference base):
+    A>C 0.000971  A>G 0.000507  A>T 0.000612  C>A 0.00277  C>G 0.000773  C>T 0.000212
+    G>A 0.000467  G>C 0.000668  G>T 0.002  T>A 0.00294  T>C 0.000269  T>G 0.00156
+  insertions: 5.19e-06 per base (579 events, 1027 bases); deletions: 7.91e-06 per base (996 events, 1564 bases)
+  insertion events: 579, mean length 1.77 bp; deletion events: 996, mean length 1.57 bp
+  art_illumina rates that reproduce them for 151 bp reads: -ir 5.19e-06 -dr 7.9e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    31.84   0.00133
+                         11-20    34.63   0.000786
+                         21-30    36.08   0.000985
+                         31-40    37.00   0.00145
+                         41-50    37.10   0.00167
+                         51-60    36.99   0.00219
+                         61-70    36.99   0.00237
+                         71-80    36.42   0.0027
+                         81-90    35.67   0.00363
+                        91-100    34.83   0.00397
+                       101-110    34.09   0.00422
+                       111-120    33.32   0.00464
+                       121-130    32.13   0.00631
+                       131-140    31.19   0.00681
+                       141-150    29.84   0.00774
+                           151    27.00   0.0112
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 8 ->  8.0 (1542351)   Q 9 ->  9.0 (1516558)   Q10 -> 10.0 (776574)   Q11 -> 11.0 (416042)
+    Q12 -> 12.0 (163041)   Q13 -> 12.9 (90684)   Q14 -> 14.0 (248583)   Q15 -> 15.1 (96495)
+    Q19 -> 19.1 (422501)   Q20 -> 20.0 (1379223)   Q21 -> 21.1 (1240587)   Q22 -> 22.1 (1294067)
+    Q23 -> 23.0 (384207)   Q24 -> 24.1 (773148)   Q25 -> 25.0 (618234)   Q26 -> 26.0 (713621)
+    Q27 -> 26.9 (561083)   Q28 -> 27.8 (915168)   Q29 -> 29.1 (1130091)   Q30 -> 30.2 (1245049)
+    Q31 -> 30.9 (8361422)   Q32 -> 31.9 (10791251)   Q33 -> 33.0 (16869204)   Q34 -> 34.0 (15806870)
+    Q35 -> 35.0 (21961279)   Q36 -> 36.0 (23298657)   Q37 -> 37.0 (30766708)   Q38 -> 38.0 (53170171)
+    Q39 -> 39.2 (1234000)
+
+R2: 1362395 reads passed the filters, 1 distinct length(s)
+  profile length: 151 (most common); reads used: 1362395; dropped: 0 shorter, 0 longer
+  profile written to validate/NOV6/profR2.txt
+  mean quality: 31.31
+  trusted bases compared: 197740073, N calls: 0
+  substitution rate: 0.00626 (the qualities predict 0.00625)
+  by type (per reference base):
+    A>C 0.00272  A>G 0.001  A>T 0.0014  C>A 0.00452  C>G 0.00121  C>T 0.000305
+    G>A 0.000801  G>C 0.00123  G>T 0.00312  T>A 0.00471  T>C 0.000326  T>G 0.00344
+  insertions: 6.88e-06 per base (725 events, 1360 bases); deletions: 9e-06 per base (1196 events, 1780 bases)
+  insertion events: 725, mean length 1.88 bp; deletion events: 1196, mean length 1.49 bp
+  art_illumina rates that reproduce them for 151 bp reads: -ir2 6.87e-06 -dr2 9e-06
+  per cycle (1-based):   cycles    meanQ   subst.rate
+                          1-10    29.69   0.00327
+                         11-20    32.05   0.00251
+                         21-30    33.12   0.00259
+                         31-40    33.83   0.00318
+                         41-50    33.81   0.00368
+                         51-60    33.70   0.00404
+                         61-70    33.59   0.00433
+                         71-80    33.36   0.00523
+                         81-90    32.37   0.00638
+                        91-100    31.44   0.00693
+                       101-110    30.55   0.00761
+                       111-120    29.49   0.00856
+                       121-130    29.01   0.00916
+                       131-140    27.82   0.0112
+                       141-150    26.55   0.0139
+                           151    23.68   0.0193
+  reported quality -> empirical quality (bases compared, >= 10,000 bases):
+    Q 7 ->  7.0 (1127548)   Q 8 ->  8.0 (3324306)   Q 9 ->  9.0 (1462451)   Q10 -> 10.0 (857597)
+    Q17 -> 17.0 (532654)   Q18 -> 18.0 (1915396)   Q19 -> 19.0 (1860327)   Q20 -> 19.9 (1492033)
+    Q21 -> 20.9 (1098474)   Q22 -> 21.9 (1242732)   Q23 -> 23.0 (1344191)   Q24 -> 23.9 (831024)
+    Q26 -> 26.1 (1083941)   Q28 -> 28.0 (4518171)   Q29 -> 28.9 (12819056)   Q30 -> 30.0 (12834350)
+    Q31 -> 31.0 (22357139)   Q32 -> 32.0 (17956593)   Q33 -> 33.0 (21665446)   Q34 -> 34.0 (29139234)
+    Q35 -> 35.0 (58277410)
+
+statistics written to validate/NOV6/prof.stats.tsv
+error model written to validate/NOV6/proferrmodel.txt
+
+To simulate with this profile (ART's substitutions come from the qualities; its
+indels are uniform along the read at the per-base rates below):
+  art_illumina -1 validate/NOV6/profR1.txt -2 validate/NOV6/profR2.txt -ir 5.19e-06 -dr 7.9e-06 -ir2 6.87e-06 -dr2 9e-06 -l [read length] ...

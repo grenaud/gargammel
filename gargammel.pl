@@ -9,9 +9,9 @@ use List::Util qw(min max);
 use Scalar::Util qw(looks_like_number);
 use Data::Dumper;
 use File::Copy;
-use Time::HiRes qw/ time sleep /;
+use Time::HiRes qw/ time sleep /; use POSIX (); use File::Temp (); use File::Path ();
 
-my $mock =0;
+my $mock =0; my (%fragjobs, %deamjob);   # the commands of the fragSim and deamSim stages, see runFragDeamStages()
 
 
 sub checkDeamParam{
@@ -95,13 +95,13 @@ sub shq{
 }
 
 sub runcmd{
-  my ($cmdtorun) = @_;
+  my ($cmdtorun, $exectorun, $statusgiven) = @_;   # runs $exectorun instead if given; see runFragDeamStages() for $statusgiven
 
-  print STDERR "running cmd ". $cmdtorun."\n";
+  print STDERR "running cmd ". $cmdtorun."\n" if(!(defined $statusgiven));
   if($mock != 1){
-    my @argstorun = ( "bash", "-c", $cmdtorun );
+    my @argstorun = ( "bash", "-c", (defined $exectorun ? $exectorun : $cmdtorun) );
 
-    if(system(@argstorun) != 0){
+    if( (defined $statusgiven ? ($? = $statusgiven) : system(@argstorun)) != 0 ){
       die "system  cmd $cmdtorun failed: $?"
     }else{
     }
@@ -468,11 +468,13 @@ sub usage
 	                                \t         art_illumina that needs no ART (the default whenever
 	                                \t         seqSim is built)
 	                                \t  art    adptSim, then ART's art_illumina (built with 'make art');
-	                                \t         given the same --seed it writes the same reads as seqsim
+	                                \t         given the same --seed it writes the same reads as seqsim,
+	                                \t         except where seqsim uses a measured error model (-ss NOV6,
+	                                \t         NOVX, AVTI, BGI5, G400, or --profile-prefix with an error model)
 
-	--threads [int]                 \tThreads seqSim uses to compress each output file (seqSim -t,
-	                                \tDefault: ".$threads."); the reads are the same whatever the number.
-	                                \tIgnored with --sim art.
+	--threads [int]                 \tThreads seqSim uses to compress each output file (seqSim -t; not with --sim art).
+	                                \tIt also bounds how many fragSim/deamSim stages run at once: 1 runs them one after the
+	                                \tother, 2 or more each damage stage alongside its fragSim stage. (Default: ".$threads.") The output is the same.
 
 	--seed  [int]                   \tSeed the random number generators so that a run is exactly reproducible.
 	                                \tEach sub-program (fragSim, deamSim, adptSim, art or seqSim) receives its own
@@ -494,6 +496,15 @@ sub usage
 \t\t\t\t\t\t   MSv1 - MiSeq v1            (250bp)
 \t\t\t\t\t\t   MSv3 - MiSeq v3            (250bp)
 \t\t\t\t\t\t   NS50 - NextSeq 500 v2      (75bp)
+\t\t\t\t\t\t   Measured with seqProf on Genome in a Bottle HG002, with their
+\t\t\t\t\t\t   measured error model (substitution types, indel rates and
+\t\t\t\t\t\t   lengths), which only --sim seqsim follows (see
+\t\t\t\t\t\t   src/seqsim_profiles/README.md):
+\t\t\t\t\t\t   NOV6 - NovaSeq 6000        (151bp)
+\t\t\t\t\t\t   NOVX - NovaSeq X           (150bp)
+\t\t\t\t\t\t   AVTI - Element AVITI       (150bp)
+\t\t\t\t\t\t   BGI5 - BGISEQ-500          (100bp)
+\t\t\t\t\t\t   G400 - DNBSEQ-G400         (150bp)
 \t\t\t\t\t\t   If -rl is not given and the default read length is longer
 \t\t\t\t\t\t   than the system allows, the longest it allows is used.
 
@@ -502,7 +513,8 @@ sub usage
 	                                \tsrc/seqProf -o [prefix] writes them. Both --sim choices take them
 	                                \t(art_illumina and seqSim -1/-2). The read length can be up to the
 	                                \tlength of the profiles, which it is by default if that is shorter
-	                                \tthan ".$readlength."bp.".
+	                                \tthan ".$readlength."bp. If [prefix]errmodel.txt (seqProf's error
+	                                \tmodel) exists, --sim seqsim uses it (seqSim --errmodel).".
 
 	  "\n\n".
   "\n\n".
@@ -683,7 +695,21 @@ if(index($adapterR, "N") != -1) {
 # long as the reads; MinS has a profile for the first read only.
 my %ssmaxlen = ( "GA1"  =>  44, "GA2"  =>  75, "HS10" => 100, "HS20" => 100,
                  "HS25" => 150, "HSXn" => 150, "HSXt" => 150, "MinS" =>  50,
-                 "MSv1" => 250, "MSv3" => 250, "NS50" =>  75 );
+                 "MSv1" => 250, "MSv3" => 250, "NS50" =>  75,
+                 "NOV6" => 151, "NOVX" => 150, "AVTI" => 150, "BGI5" => 100,
+                 "G400" => 150 );
+# The systems whose profiles were measured with seqProf on Genome in a Bottle
+# data (src/seqsim_profiles/README.md) rather than taken from ART: their profile
+# files, and the indel rates (-ir -dr -ir2 -dr2) measured in the same data.
+# seqSim has them built in (-ss), with their measured error model; art_illumina
+# does not know them, so with --sim art they are handed to it as -1/-2 files and
+# explicit rates, which gives the same reads as seqSim -ss --art-errors for the
+# same seed (art_illumina's error model, not the measured one).
+my %seqprofsys = ( "NOV6" => [ "NovaSeq6000L151R1", "NovaSeq6000L151R2", "6.25e-06", "7.88e-06", "8.04e-06", "9.87e-06" ],
+                   "NOVX" => [ "NovaSeqXL150R1",    "NovaSeqXL150R2",    "8.16e-06", "8.82e-06", "9.25e-06", "1.03e-05" ],
+                   "AVTI" => [ "AVITIL150R1",       "AVITIL150R2",       "2.39e-06", "2.02e-06", "2.31e-06", "1.77e-06" ],
+                   "BGI5" => [ "BGISEQ500L100R1",   "BGISEQ500L100R2",   "6.37e-06", "3.71e-06", "4.32e-06", "4.76e-06" ],
+                   "G400" => [ "DNBSEQG400L150R1",  "DNBSEQG400L150R2",  "1.73e-05", "2.61e-05", "2.48e-05", "3.3e-05"  ] );
 if( defined $profileprefix ){
   @profilefiles = ($profileprefix."R1.txt");
   push(@profilefiles, $profileprefix."R2.txt") if(!$se);
@@ -712,6 +738,22 @@ if( defined $profileprefix ){
 }
 if( !(defined $profileprefix) && ($ss eq "MinS") && !$se ){
   die "The MinS (MiniSeq) profile is single-end only, use -se\n";
+}
+# The measured error model (substitution types, indel rates and lengths): seqSim
+# has one built in for the systems above, and takes seqProf's
+# [prefix]errmodel.txt with --errmodel.  art_illumina has no such model.
+my $profileerrmodel;
+if( (defined $profileprefix) && (-e $profileprefix."errmodel.txt") ){
+  $profileerrmodel = $profileprefix."errmodel.txt";
+}
+if($sim eq "art"){
+  my $why = "art_illumina draws substitutions uniformly over the three other bases and 1bp indels; use --sim seqsim for it";
+  if( !(defined $profileprefix) && (exists $seqprofsys{$ss}) ){
+    warn "WARNING: with --sim art the reads do not follow the measured error model of ".$ss." (".$why."). They are those of seqSim -ss ".$ss." --art-errors.\n";
+  }
+  if(defined $profileerrmodel){
+    warn "WARNING: with --sim art the error model ".$profileerrmodel." is not used (".$why.")\n";
+  }
 }
 if( !(defined $profileprefix) && !(defined $rl) && ($readlength > $ssmaxlen{$ss}) ){
   # the default read length is longer than this system's reads: use theirs
@@ -1664,7 +1706,7 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 	$cmd1 .= " -uniq ";
       }
 
-      $cmd1 .= "  ".shq($arrayofFilesendo[0])." |gzip ";
+      my $prod1 = $cmd1."  ".shq($arrayofFilesendo[0]); my $op1 = ($firstCmdFrag ? ">" : ">>"); $cmd1 = $prod1." |gzip ";
       if($firstCmdFrag){
 	$cmd1 .= " > ";
 	$firstCmdFrag=0;
@@ -1673,7 +1715,7 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
       }
       $cmd1 .= "  ".shq($outputprefix.".e.fa.gz")."";
 
-      runcmd($cmd1);
+      addFragJob("e", $cmd1, $prod1, $op1, $outputprefix.".e.fa.gz");
 
       my $cmd2="".shq($fragsim).seedArg("--seed")." -tag e2_".$i." -n ".$numberOfFragmentsE2;
 
@@ -1702,8 +1744,8 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 	$cmd2 .= " -uniq ";
       }
 
-      $cmd2.=" ".shq($arrayofFilesendo[1])." |gzip >> ".shq($outputprefix.".e.fa.gz")."";
-      runcmd($cmd2);
+      my $prod2 = $cmd2." ".shq($arrayofFilesendo[1]); $cmd2 = $prod2." |gzip >> ".shq($outputprefix.".e.fa.gz")."";
+      addFragJob("e", $cmd2, $prod2, ">>", $outputprefix.".e.fa.gz");
 
       #haploid mode
     } else {
@@ -1740,14 +1782,14 @@ if ($#arrayofFilesendo != -1 && $numberOfFragmentsE>0) {
 	  }
 	}
       }
-      $cmd1 .= "  ".shq($arrayofFilesendo[0])." | gzip > ".shq($outputprefix.".e.fa.gz")."";
-      runcmd($cmd1);
+      my $prod1 = $cmd1."  ".shq($arrayofFilesendo[0]); $cmd1 = $prod1." | gzip > ".shq($outputprefix.".e.fa.gz")."";
+      addFragJob("e", $cmd1, $prod1, ">", $outputprefix.".e.fa.gz");
 
     }
   }				#end for each cell
 } else {
   my $cmd1="touch ".shq($outputprefix.".e.fa.gz")."";
-  runcmd($cmd1);
+  addTouchJob("e", $cmd1, $outputprefix.".e.fa.gz");
 }
 
 #SELECTING CONTAMINANT FRAGMENTS
@@ -1784,7 +1826,7 @@ if ($#arrayofFilescont != -1 && $numberOfFragmentsC>0) {
     if($uniq){
       $cmd1 .= " -uniq ";
     }
-    $cmd1 .= "  ".shq($arrayofFilescont[$i])." | gzip ";
+    my $prod1 = $cmd1."  ".shq($arrayofFilescont[$i]); $cmd1 = $prod1." | gzip ";
     if($i==0){
       $cmd1 .= " >  ";
     }else{
@@ -1792,11 +1834,11 @@ if ($#arrayofFilescont != -1 && $numberOfFragmentsC>0) {
     }
 
     $cmd1.="".shq($outputprefix.".c.fa.gz")."";
-    runcmd($cmd1);
+    addFragJob("c", $cmd1, $prod1, ($i==0 ? ">" : ">>"), $outputprefix.".c.fa.gz");
   }
 } else {
   my $cmd1="touch ".shq($outputprefix.".c.fa.gz")."";
-  runcmd($cmd1);
+  addTouchJob("c", $cmd1, $outputprefix.".c.fa.gz");
 }
 
 #SELECTING BACTERIAL FRAGMENTS
@@ -1831,18 +1873,18 @@ if ($#arrayofFilesbact != -1 && $numberOfFragmentsB>0) {
     if($uniq){
       $cmd1 .= " -uniq ";
     }
-    $cmd1 .= "  ".shq($arrayofFilesbact[$i])." | gzip ";
+    my $prod1 = $cmd1."  ".shq($arrayofFilesbact[$i]); $cmd1 = $prod1." | gzip ";
     if($i==0){
       $cmd1 .= " >  ";
     }else{
       $cmd1 .= " >> ";
     }
     $cmd1 .= " ".shq($outputprefix.".b.fa.gz")."";
-    runcmd($cmd1);
+    addFragJob("b", $cmd1, $prod1, ($i==0 ? ">" : ">>"), $outputprefix.".b.fa.gz");
   }
 } else {
   my $cmd1="touch ".shq($outputprefix.".b.fa.gz")."";
-  runcmd($cmd1);
+  addTouchJob("b", $cmd1, $outputprefix.".b.fa.gz");
 }
 
 
@@ -1883,13 +1925,13 @@ if( (defined $matfilenonmeth)
     $cmde .= " -mapdamage ".shq($mapdamagee[0])." ".shq($mapdamagee[1])." ";
   }
 
-  $cmde.=" ".shq($outputprefix.".e.fa.gz")."  | gzip > ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmde);
+  my $pree = $cmde; $cmde.=" ".shq($outputprefix.".e.fa.gz")."  | gzip > ".shq($outputprefix."_d.fa.gz")."";
+  addDeamJob("e", $cmde, $pree, ">", $outputprefix.".e.fa.gz", $outputprefix."_d.fa.gz");
 }else{
 
   #no deamination on the endogenous
   my $cmde= "gzip -c -d  ".shq($outputprefix.".e.fa.gz")."  | gzip > ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmde);
+  addDeamJob("e", $cmde, undef, ">", $outputprefix.".e.fa.gz", $outputprefix."_d.fa.gz");
 
 }
 
@@ -1927,12 +1969,12 @@ if( (defined $matfilenonmeth)
     $cmdb .= " -mapdamage ".shq($mapdamageb[0])." ".shq($mapdamageb[1])." ";
   }
 
-  $cmdb.=" ".shq($outputprefix.".b.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmdb);
+  my $preb = $cmdb; $cmdb.=" ".shq($outputprefix.".b.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
+  addDeamJob("b", $cmdb, $preb, ">>", $outputprefix.".b.fa.gz", $outputprefix."_d.fa.gz");
 }else{
   #no deamination on the bacteria
   my $cmdb= "gzip -c -d  ".shq($outputprefix.".b.fa.gz")."  | gzip >> ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmdb);
+  addDeamJob("b", $cmdb, undef, ">>", $outputprefix.".b.fa.gz", $outputprefix."_d.fa.gz");
 }
 
 
@@ -1976,16 +2018,16 @@ if( (defined $matfilenonmeth)
     $cmdc .= " -mapdamage ".shq($mapdamagec[0])." ".shq($mapdamagec[1])." ";
   }
 
-  $cmdc.=" ".shq($outputprefix.".c.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmdc);
+  my $prec = $cmdc; $cmdc.=" ".shq($outputprefix.".c.fa.gz")."  |gzip >> ".shq($outputprefix."_d.fa.gz")."";
+  addDeamJob("c", $cmdc, $prec, ">>", $outputprefix.".c.fa.gz", $outputprefix."_d.fa.gz");
 }else{
 
   #no deamination on the contaminant
   my $cmdec= "gzip -c -d  ".shq($outputprefix.".c.fa.gz")."  | gzip >> ".shq($outputprefix."_d.fa.gz")."";
-  runcmd($cmdec);
+  addDeamJob("c", $cmdec, undef, ">>", $outputprefix.".c.fa.gz", $outputprefix."_d.fa.gz");
 
 }
-
+runFragDeamStages();   # runs the commands registered above
 if($sim eq "art"){
 
 ########################
@@ -2016,7 +2058,17 @@ runcmd($cmdad);
 #                      #
 ########################
 
-my $cmdsq="".shq($artprog).seedArg("-rs").qualityArgs($ss, @profilefiles)." -amp -na ";
+# art_illumina has no -ss for the systems profiled with seqProf: give it their
+# files, and their indel rates unless --noindel zeroes them below.
+my @artprofilefiles = @profilefiles;
+my $artindels = "";
+if( !@profilefiles && (exists $seqprofsys{$ss}) ){
+  my @sp = @{ $seqprofsys{$ss} };
+  @artprofilefiles = ($pathdir."/src/seqsim_profiles/".$sp[0].".txt");
+  push(@artprofilefiles, $pathdir."/src/seqsim_profiles/".$sp[1].".txt") if(!$se);
+  $artindels = " -ir ".$sp[2]." -dr ".$sp[3]." -ir2 ".$sp[4]." -dr2 ".$sp[5]." " if(!$noindel);
+}
+my $cmdsq="".shq($artprog).seedArg("-rs").qualityArgs($ss, @artprofilefiles)." -amp -na ".$artindels;
 if($se){
   $cmdsq .= "    ";
 }else{
@@ -2057,6 +2109,9 @@ print STDERR "Amplicons handed to art available here: ".$outputprefix."_a.fa.gz\
 #in the order adptSim and art take theirs, so that for the same --seed both
 #--sim choices give the same reads.
 my $cmdss  = "".shq($seqsimprog).seedArg("--adptseed").seedArg("--seed").qualityArgs($ss, @profilefiles)." ";
+if(defined $profileerrmodel){
+  $cmdss .= " --errmodel ".shq($profileerrmodel)." ";
+}
 $cmdss .= " -f ".shq($adapterF)." ";
 $cmdss .= " -s ".shq($adapterR)." ";
 if(!$se){
@@ -2086,3 +2141,470 @@ if($se){
 }
 
 print STDERR "Program finished successfully\n";
+
+
+
+########################
+#                      #
+#  Running the fragSim #
+#  and deamSim stages  #
+#                      #
+########################
+
+# The subroutines below come after the main program so that every line above
+# keeps its number, and with it every message that names one.
+#
+# The commands of the fragSim and deamSim stages are registered by the code
+# above in the order in which they used to run one after the other, which
+# fixes the seed each one is given, and runFragDeamStages() then runs them.
+# Each one keeps "disp", the command as it is reported (and as --mock prints
+# it), and "exec", what is actually run when that differs.  Two things make
+# these stages faster without changing a byte of the files they write:
+#
+#  * When the .fa.gz of a group is a single gzip member, copying it into
+#    _d.fa.gz (no damage for that group) is a plain copy instead of
+#    "gzip -c -d X | gzip": that would recompress the very bytes gzip
+#    compressed into X, with the same gzip at the same level, and gzip stores
+#    neither a file name nor a time stamp when it compresses a pipe, so it
+#    gives back X byte for byte.  That is the case when the last fragSim
+#    command of the group truncated X and X is a plain file of its own (see
+#    outputFilesOK()); otherwise the copy runs as before.
+#
+#  * With --threads 2 or more, the damage stage of a group runs alongside its
+#    fragSim stage: tee hands the fragments to deamSim (or, to copy several
+#    gzip members, to the gzip of the copy) as fragSim writes them, instead
+#    of deamSim reading them back from the .fa.gz once that is complete.  The
+#    two gzip passes, which take most of the time, then run at the same time.
+#    That is at most 4 processes doing real work (fragSim, deamSim and the
+#    two gzips; tee only copies), and one group at a time.  The groups run
+#    in the order endogenous, bacterial, contaminant, the order in which they
+#    are appended to _d.fa.gz.  The messages of the programs are held back
+#    as needed and printed in the order of the sequential run, and a failing
+#    command is reported by runcmd(), as before, once every command before it
+#    in that order has been reported.
+#
+#    Signals are handled as they were when perl's system() ran the commands
+#    one by one.  system() ignores SIGINT and SIGQUIT while a command runs,
+#    which a key on the terminal sends to the command as well, so the command
+#    dies and its failure is reported: here the commands are in process
+#    groups of their own, which the terminal does not reach, so these two
+#    signals are passed on to them and, if one of them fails, nothing more is
+#    started and the first command that failed is reported, as in the
+#    sequential run.  SIGTERM and SIGHUP end gargammel.pl: here they stop
+#    the commands, remove the temporary directory, and end it by the same
+#    signal, so that its exit status is the same.
+
+# A fragSim command: $prod is fragSim alone, whose output goes through gzip
+# to $out, with $op either ">" or ">>".
+sub addFragJob{
+  my ($grp, $disp, $prod, $op, $out) = @_;
+  push(@{ $fragjobs{$grp} }, { disp => $disp, exec => $disp, prod => $prod, op => $op, out => $out });
+}
+
+# A group without fragments: an empty .fa.gz.
+sub addTouchJob{
+  my ($grp, $disp, $out) = @_;
+  push(@{ $fragjobs{$grp} }, { disp => $disp, exec => $disp, touch => 1, out => $out });
+}
+
+# The damage stage of a group: $pre is the deamSim command without its input
+# file, or undef for a copy of $in to $out.
+sub addDeamJob{
+  my ($grp, $disp, $pre, $op, $in, $out) = @_;
+  $deamjob{$grp} = { disp => $disp, exec => $disp, pre => $pre, op => $op, in => $in, out => $out };
+}
+
+# Whether the output files of the fragSim and deamSim stages allow the plain
+# copy and the concurrent run: each one must be a plain file that can be
+# written, so that only a failure that cannot be foreseen stops the run
+# halfway, and none of them may be a symbolic link, the same file as another
+# one under another name, or one of the input fasta files.  It leaves $! and
+# $? as they were, as the exit code of a later die depends on them.
+sub outputFilesOK{
+  my (@inputs) = @_;
+  local $!;
+  local $?;
+
+  my %inputid;
+  foreach my $f (@inputs){
+    my @st = stat($f);
+    $inputid{ $st[0].":".$st[1] } = 1 if(@st);
+  }
+
+  my %nameof;   # file id -> name
+  foreach my $g ("e","b","c"){
+    foreach my $o ($fragjobs{$g}[0]{out}, $deamjob{$g}{out}){
+      return 0 if(-l $o);
+      my $existed = (-e $o);
+      if($existed){
+	my @st = stat($o);
+	return 0 if( !(-f $o) || !@st );
+	my $id = $st[0].":".$st[1];
+	return 0 if( $inputid{$id} || ( (defined $nameof{$id}) && ($nameof{$id} ne $o) ) );
+	$nameof{$id} = $o;
+      }
+      open(my $fh, ">>", $o) or return 0;
+      close($fh);
+      unlink($o) if(!$existed);
+    }
+  }
+  return 1;
+}
+
+# Whether tee can write to /dev/fd/3 and carry on when that pipe closes (-p),
+# and deamSim can read /dev/stdin.  It leaves $! and $? as they were.
+sub streamToolsOK{
+  local $!;
+  local $?;
+  my @argstorun = ( "bash", "-c", "test -e /dev/stdin && tee -p /dev/fd/3 </dev/null >/dev/null 3>/dev/null 2>/dev/null" );
+  return (system(@argstorun) == 0) ? 1 : 0;
+}
+
+sub runFragDeamStages{
+  # every command, in the order of the sequential run
+  my @order = ( @{ $fragjobs{"e"} }, @{ $fragjobs{"c"} }, @{ $fragjobs{"b"} },
+                $deamjob{"e"}, $deamjob{"b"}, $deamjob{"c"} );
+  for(my $i=0;$i<=$#order;$i++){
+    $order[$i]{idx} = $i;
+  }
+
+  my @inputs = (@arrayofFilesbact, @arrayofFilescont, @arrayofFilesendo);
+  foreach my $cellfiles (@arrayOfEndoCellFasta){
+    push(@inputs, @{ $cellfiles }) if(defined $cellfiles);
+  }
+  my $filesok = ($mock != 1) && outputFilesOK(@inputs);
+
+  # Every gzip warns when GZIP is set in the environment: then a copy keeps
+  # its two gzip runs, so as to give the same messages.
+  my $copyok = !(defined $ENV{"GZIP"});
+
+  my %stream;
+  foreach my $g ("e","b","c"){
+    my @f = @{ $fragjobs{$g} };
+    my $d = $deamjob{$g};
+    next if($f[0]{touch});
+    next if( !(defined $d->{pre}) && !$copyok );
+
+    # The .fa.gz is a single gzip member when the last command that wrote
+    # it truncated it, and it is still that when the copy reads it as long
+    # as no other command writes to it under another name.
+    if( !(defined $d->{pre}) && ($f[-1]{op} eq ">") && $filesok ){
+      $d->{exec} = "cat ".shq($d->{in})." ".$d->{op}." ".shq($d->{out});
+    }
+
+    # The damage stage reads what the fragSim commands write only when the
+    # first one creates the .fa.gz and the others append to it.
+    if( ($f[0]{op} eq ">") && !(grep { $_->{op} ne ">>" } @f[1..$#f]) &&
+	( (defined $d->{pre}) || (scalar(@f) > 1) ) ){
+      $stream{$g} = 1;
+      foreach my $j (@f){
+	$j->{sexec} = $j->{prod}." | tee -p /dev/fd/3 | gzip ".$j->{op}." ".shq($j->{out});
+      }
+      if(defined $d->{pre}){
+	$d->{sexec} = $d->{pre}." /dev/stdin | gzip ".$d->{op}." ".shq($d->{out});
+      }else{
+	$d->{sexec} = "gzip ".$d->{op}." ".shq($d->{out});
+      }
+    }
+  }
+
+  # which output files there were before this run
+  my %existed;
+  {
+    local $!;
+    foreach my $j (@order){
+      $existed{ $j->{out} } = ( (-e $j->{out}) || (-l $j->{out}) ) ? 1 : 0;
+    }
+  }
+
+  my $errdir;
+  if( $filesok && ($threads >= 2) && %stream && streamToolsOK() ){
+    local $!;
+    $errdir = eval { File::Temp::tempdir("gargammel_XXXXXX", TMPDIR => 1, CLEANUP => 1) };
+  }
+
+  if(!(defined $errdir)){
+    # one command after the other
+    foreach my $j (@order){
+      runcmd($j->{disp}, $j->{exec});
+    }
+    return;
+  }
+
+  my $errno  = $!+0;
+  my $parent = $$;
+
+  my %running;      # pid -> command
+  my $cursor = 0;   # the first command whose messages are not all printed
+  my $failed;       # the first command, in the sequential order, that failed
+  my $interrupted;  # SIGINT or SIGQUIT was passed on to the running commands
+  my $abandon;      # ... and made one fail: nothing more is started
+
+  my %signum = ( INT  => POSIX::SIGINT(),  QUIT => POSIX::SIGQUIT(),
+		 TERM => POSIX::SIGTERM(), HUP  => POSIX::SIGHUP() );
+  my $sigset = POSIX::SigSet->new(values %signum);
+
+  # sends $sig to every running command: its pipeline, in its process
+  # group, or the command itself if it has not made that group yet
+  my $signalall = sub {
+    my ($sig) = @_;
+    foreach my $pid (keys %running){
+      kill($sig, -$pid) or kill($sig, $pid);
+    }
+  };
+
+  my $killall = sub {
+    my ($sig) = @_;
+    $signalall->($sig);
+    foreach my $pid (keys %running){
+      waitpid($pid, 0);
+      # the programs of the pipeline can outlive its shell for a moment, and
+      # hold their messages file open
+      for(my $t=0; ($t < 500) && kill(0, -$pid); $t++){
+	sleep(0.01);
+      }
+    }
+    %running = ();
+  };
+
+  # closes the messages files and removes the temporary directory (a file
+  # still open on NFS would keep it from being removed)
+  my $cleanup = sub {
+    local $!;
+    local $?;
+    foreach my $j (@order){
+      close(delete $j->{errfh}) if(defined $j->{errfh});
+    }
+    for(my $t=0; ($t < 20) && (-d $errdir); $t++){
+      sleep(0.1) if($t > 0);
+      File::Path::remove_tree($errdir, { error => \my $rmerr });
+    }
+  };
+
+  my %oldsig;
+  my $restoresig = sub {
+    foreach my $sig (keys %oldsig){
+      $SIG{$sig} = (defined $oldsig{$sig}) ? $oldsig{$sig} : 'DEFAULT';
+    }
+    %oldsig = ();
+  };
+
+  # stops everything and dies with $msg, with $! as it is
+  my $fail = sub {
+    my ($msg) = @_;
+    my $e = $!+0;
+    $killall->("TERM");
+    $cleanup->();
+    $restoresig->();
+    $! = $e;
+    die $msg;
+  };
+
+  my $reap = sub {
+    while( (my $pid = waitpid(-1, POSIX::WNOHANG())) > 0 ){
+      my $j = delete $running{$pid};
+      next if(!(defined $j));
+      $j->{status} = $?;
+      $j->{done}   = 1;
+      if( ($j->{status} != 0) && ( !(defined $failed) || ($j->{idx} < $failed) ) ){
+	$failed = $j->{idx};
+      }
+    }
+  };
+
+  my $copyerr = sub {
+    my ($j) = @_;
+    my $buf;
+    while( (my $n = sysread($j->{errfh}, $buf, 65536)) ){
+      print STDERR $buf;
+    }
+  };
+
+  # Prints what can be printed in the order of the sequential run, and
+  # reports the first command that failed as runcmd() does.
+  my $pump = sub {
+    while($cursor <= $#order){
+      my $j = $order[$cursor];
+      if(!$j->{started}){
+	last if(!$abandon);
+	$cursor++;   # it will not run
+	next;
+      }
+      if(!$j->{shown}){
+	print STDERR "running cmd ". $j->{disp}."\n";
+	$j->{shown} = 1;
+      }
+      $copyerr->($j);
+      last if(!$j->{done});
+      $copyerr->($j);
+      close(delete $j->{errfh});
+      if($j->{status} != 0){
+	$killall->("TERM");
+	# The sequential run stops here: remove the files that only the
+	# commands after this one would have created.
+	my %written;
+	foreach my $k (@order[0..$j->{idx}]){
+	  $written{ $k->{out} } = 1;
+	}
+	foreach my $o (keys %existed){
+	  next if($existed{$o} || $written{$o});
+	  local $!;
+	  unlink($o);
+	}
+	$cleanup->();
+	$restoresig->();
+	$! = $errno;
+	runcmd($j->{disp}, undef, $j->{status});
+      }
+      $cursor++;
+    }
+  };
+
+  my $spawn = sub {
+    my ($j, $cmd, $stdin, $fd3) = @_;
+    my $errfile = $errdir."/".$j->{idx};
+    open(my $ew, ">", $errfile) or $fail->("Cannot write to ".$errfile.": $!\n");
+    my $er;
+    if(!open($er, "<", $errfile)){
+      my $e = $!+0;
+      close($ew);
+      $! = $e;
+      $fail->("Cannot read ".$errfile.": $!\n");
+    }
+    # no signal handler may run in the child, nor in the parent before it
+    # knows the child
+    my $oldmask = POSIX::SigSet->new();
+    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $sigset, $oldmask);
+    my $pid = fork();
+    if(!(defined $pid)){
+      my $e = $!+0;
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $oldmask);
+      close($ew);
+      close($er);
+      $! = $e;
+      $fail->("Cannot fork: $!\n");
+    }
+    if($pid == 0){
+      foreach my $sig ("INT","QUIT","TERM","HUP","CHLD"){
+	$SIG{$sig} = 'DEFAULT' if(ref($SIG{$sig}));
+      }
+      # its own process group, so that the whole pipeline can be stopped
+      setpgrp(0, 0);
+      POSIX::sigprocmask(POSIX::SIG_SETMASK(), $oldmask);
+      # dup() gives descriptors that stay open across exec
+      my @dups = ( [ POSIX::dup(fileno($ew)), 2 ] );
+      push(@dups, [ POSIX::dup(fileno($stdin)), 0 ]) if(defined $stdin);
+      push(@dups, [ POSIX::dup(fileno($fd3)),   3 ]) if(defined $fd3);
+      foreach my $d (@dups){
+	POSIX::dup2($d->[0], $d->[1]);
+      }
+      foreach my $d (@dups){
+	POSIX::close($d->[0]) if(!(grep { $_->[1] == $d->[0] } @dups));
+      }
+      { no warnings 'exec'; exec("bash", "-c", $cmd); }
+      POSIX::_exit(127);
+    }
+    close($ew);
+    $j->{errfh}   = $er;
+    $j->{started} = 1;
+    $running{$pid} = $j;
+    POSIX::sigprocmask(POSIX::SIG_SETMASK(), $oldmask);
+  };
+
+  my $waitfor = sub {
+    my ($j) = @_;
+    while(1){
+      $reap->();
+      $pump->();
+      last if($j->{done});
+      sleep(0.05);   # cut short by SIGCHLD
+    }
+  };
+
+  # A command runs only if no command before it in the sequential order has
+  # failed, as the sequential run stops there.  After SIGINT or SIGQUIT, it
+  # waits for the running commands: if one failed, nothing more runs.
+  my $drain = sub {
+    return if(!$interrupted);
+    while(%running){
+      $reap->();
+      $pump->();
+      sleep(0.05) if(%running);
+    }
+    $interrupted = 0;
+    $abandon = 1 if(defined $failed);
+  };
+  my $mayrun = sub {
+    my ($j) = @_;
+    $drain->();
+    return 0 if($abandon);
+    return ( !(defined $failed) || ($j->{idx} < $failed) );
+  };
+
+  # SIGINT and SIGQUIT go to the commands; SIGTERM and SIGHUP stop them, and
+  # then this process, by the same signal.
+  my $passon = sub {
+    my ($sig) = @_;
+    return if($$ != $parent);
+    $interrupted = 1;
+    $signalall->($sig);
+  };
+  my $stop = sub {
+    my ($sig) = @_;
+    return if($$ != $parent);
+    $killall->($sig);
+    $cleanup->();
+    $restoresig->();
+    $SIG{$sig} = 'DEFAULT';
+    POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new($signum{$sig}));
+    kill($sig, $$);
+    POSIX::_exit(128 + $signum{$sig});
+  };
+  foreach my $sig ("INT","QUIT","TERM","HUP"){
+    next if( (defined $SIG{$sig}) && ($SIG{$sig} eq 'IGNORE') );
+    $oldsig{$sig} = $SIG{$sig};
+    if( ($sig eq "INT") || ($sig eq "QUIT") ){
+      $SIG{$sig} = sub { $passon->($sig); };
+    }else{
+      $SIG{$sig} = sub { $stop->($sig); };
+    }
+  }
+  $oldsig{"CHLD"} = $SIG{"CHLD"};
+  $SIG{"CHLD"} = sub { };
+
+  foreach my $g ("e","b","c"){
+    my @f = @{ $fragjobs{$g} };
+    my $d = $deamjob{$g};
+    if($stream{$g}){
+      my ($r, $w);
+      if($mayrun->($d)){
+	pipe($r, $w) or $fail->("Cannot create a pipe: $!\n");
+	$spawn->($d, $d->{sexec}, $r, undef);
+	close($r);
+      }else{
+	open($w, ">", "/dev/null") or $fail->("Cannot open /dev/null: $!\n");
+      }
+      foreach my $j (@f){
+	next if(!$mayrun->($j));
+	$spawn->($j, $j->{sexec}, undef, $w);
+	$waitfor->($j);
+      }
+      close($w);
+      $waitfor->($d) if($d->{started});
+    }else{
+      foreach my $j (@f, $d){
+	next if(!$mayrun->($j));
+	$spawn->($j, $j->{exec}, undef, undef);
+	$waitfor->($j);
+      }
+    }
+  }
+  # everything has run: print what is left, and report a failure
+  $drain->();
+  $pump->();
+
+  $cleanup->();
+  $restoresig->();
+  $! = $errno;
+  $? = 0;
+}
